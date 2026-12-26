@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: public-replay-1227-33
+  group: public-replay-1227-34
   cancel-in-progress: false
 jobs:
   combine:
@@ -15,7 +15,7 @@ jobs:
       actions: read
       contents: read
     runs-on: ubuntu-latest
-    timeout-minutes: 32
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,16 +23,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: python -m pip install -q -r requirements-vault.txt duckdb==1.4.3
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 51991788002
-          pattern: offline-panel-*
-          path: handoff/
+      - run: python -m pip install -q -r requirements-vault.txt orjson==3.10.18 isal
       - name: Verify clocks and seal results
         env:
-          PLAN: ${{ secrets.REVIEW_PLAN_1227_33 }}
+          PLAN: ${{ secrets.REVIEW_PLAN_1227_34 }}
           RECIPIENT: ${{ vars.QUALITY_FIRST_RECIPIENT_ID }}
         run: python tools/archive_grid_review.py combine
       - uses: actions/upload-artifact@v4
