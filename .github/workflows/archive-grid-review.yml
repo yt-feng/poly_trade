@@ -6,16 +6,20 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: public-replay-1227-37
+  group: public-replay-1227-38
   cancel-in-progress: false
 jobs:
-  combine:
+  offline:
     if: github.repository == 'yt-feng/poly_trade' && github.actor == 'yt-feng' && github.run_attempt == 1
-    permissions:
-      actions: read
-      contents: read
     runs-on: ubuntu-latest
-    timeout-minutes: 24
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        partition: [0]
+    env:
+      PARTITION: ${{ matrix.partition }}
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,28 +27,27 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: python -m pip install -q -r requirements-vault.txt duckdb==1.4.3
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 51991788002
-          pattern: offline-panel-*
-          path: handoff/
-      - name: Verify clocks and seal results
+      - name: Install standard archive reader
+        run: python -m pip install -q -r requirements-vault.txt duckdb==1.4.3 numpy==2.2.6 pyarrow==19.0.1 orjson==3.10.18 isal
+      - name: Confirm archive and check invariants
         env:
-          PLAN: ${{ secrets.REVIEW_PLAN_1227_37 }}
+          PLAN: ${{ secrets.REVIEW_PLAN_1227_38 }}
+        run: python tools/archive_grid_review.py prepare
+      - name: Reconcile historical clocks and seal
+        env:
+          PLAN: ${{ secrets.REVIEW_PLAN_1227_38 }}
           RECIPIENT: ${{ vars.QUALITY_FIRST_RECIPIENT_ID }}
-        run: python tools/archive_grid_review.py combine
+        run: python tools/archive_grid_review.py run
       - uses: actions/upload-artifact@v4
         with:
-          name: archive-envelope-0
+          name: archive-envelope-${{ matrix.partition }}
           path: sealed-delivery/
           retention-days: 3
           if-no-files-found: error
   record:
-    needs: combine
+    needs: offline
     runs-on: ubuntu-latest
-    timeout-minutes: 24
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -54,7 +57,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: python -m pip install -q -r requirements-vault.txt duckdb==1.4.3
+      - run: python -m pip install -q -r requirements-vault.txt
       - uses: actions/download-artifact@v4
         with:
           pattern: archive-envelope-*
