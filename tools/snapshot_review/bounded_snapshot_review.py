@@ -23,8 +23,8 @@ def select(f, p):
         return None
     side=sorted(asks, key=asks.get)[p['side_rank']]
     delta=numeric(f['mid_up_prob_change_2m'])*(1 if side=='up' else -1)
-    offering=numeric(f[f'sell_{side}_size_2m'])
-    demand=numeric(f[f'buy_{side}_size_2m'])
+    offering=numeric(f[f'buy_{side}_size_2m'])
+    demand=numeric(f[f'sell_{side}_size_2m'])
     for x,(lo,hi) in [(asks[side],p['price_range']),(delta,p['change_range'])]:
         if not lo-1e-10<=x<=hi+1e-10:
             return None
@@ -38,9 +38,10 @@ def snapshot(data,side,kind,target,close,p):
     ts=stamp(data[kind+'_quote_ts'])
     if ts>=close or not 0<=(ts-target).total_seconds()<=p['tolerance']:
         return None
-    action,size=('buy','sell') if kind=='entry' else ('sell','buy')
+    # Source fields follow the taker's action. buy_size = ask, sell_size = bid.
+    action='buy' if kind=='entry' else 'sell'
     price=numeric(data[f'{kind}_{action}_{side}_cents'])/100
-    capacity=numeric(data[f'{kind}_{size}_{side}_size'])*p['depth_factor']
+    capacity=numeric(data[f'{kind}_{action}_{side}_size'])*p['depth_factor']
     if not 0<price<1 or capacity<0:
         return None
     return ts,price,capacity
@@ -56,7 +57,7 @@ def entry(d,side,ask,decision,close,cash,p):
     per=paid+p['fee']*paid*(1-paid)
     units=math.floor(min(depth,cash*p['budget_fraction']/per)+1e-10)
     if units<p['min_units'] or units*paid+1e-10<p['min_amount']:
-        return 'entry_depth' if depth+1e-10<max(p['min_units'],p['min_amount']/paid) else 'budget'
+        return 'entry_depth' if math.floor(depth+1e-10)<max(p['min_units'],math.ceil(p['min_amount']/paid-1e-10)) else 'budget'
     return when,raw,per,units
 
 def closing(d,side,position,close,p):
@@ -76,6 +77,7 @@ def evaluate(rows,p,group):
     stats=Counter()
     attempted=Counter()
     locked=False
+    lock_detail=None
     release=None
     start=rows[0][0]
     last=rows[-1][0]
@@ -129,6 +131,10 @@ def evaluate(rows,p,group):
         if isinstance(result,str):
             stats[result]+=1
             locked=True
+            lock_detail=dict(before=round(before,6),debit=round(units*cost,6),units=units,
+                             reason=result,decision=decision.isoformat(),entry=when.isoformat(),
+                             exit=d['exit_quote_ts'],ask=price,bid_cents=d[f'exit_sell_{side}_cents'],
+                             exit_size=d[f'exit_sell_{side}_size'])
             continue
         release,proceeds,_=result
         cash+=units*proceeds
@@ -144,7 +150,7 @@ def evaluate(rows,p,group):
         return round(math.fsum(r[k] for r in independent)/len(independent),8) if independent else None
     return dict(matched_prices_only=len(quotes),price_only_averages=[round(math.fsum(x[i] for x in quotes)/len(quotes),8) for i in range(3)] if quotes else None,
                 scope=len(rows),first_decision=start.isoformat(),last_decision=last.isoformat(),
-                ledger=dict(stats),completed=n,unresolved=int(locked),ending_liquid=round(cash,6),
+                ledger=dict(stats),completed=n,unresolved=int(locked),lock_detail=lock_detail,ending_liquid=round(cash,6),
                 settled_change=round(net,6),prefix=prefix,isolated=dict(attempted),
                 isolated_gross_per_unit=mean(0),isolated_net_per_unit=mean(1),
                 isolated_positive=sum(v[1]>0 for v in independent))
@@ -154,6 +160,9 @@ def review(root,p):
         ordered=[]
         for f,d in zip(csv.DictReader(a),csv.DictReader(b),strict=True):
             assert f['market_id']==d['market_id'] and stamp(f['decision_ts'])==stamp(d['decision_ts'])
+            for kind,act in [('entry','buy'),('exit','sell')]:
+                if d[kind+'_quote_status']=='selected' and d[kind+'_available_shares']:
+                    assert numeric(d[kind+'_available_shares'])==numeric(d[f"{kind}_{act}_{f['side']}_size"])
             decision=stamp(f['decision_ts'])
             close=stamp(f['market_close_ts'])
             assert decision==stamp(f['first_quote_ts'])+timedelta(seconds=120) and decision<close
