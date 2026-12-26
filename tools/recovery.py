@@ -241,14 +241,14 @@ def audit_room(a,accounts,d,p):
                 total['size6path']+=int(any(t['q']==6 for t in r))
                 total['size6']+=sum(t['q']==6 for t in r)
                 total['old6']+=sum(t['q']==6 for t in l)
-                if name in ('clip','refresh'):
+                if name in ('clip','observed'):
                     total.update(acc.retry_stats)
                     for st,code,nloss,win in acc.retry_ids:
                         for grp in ('seen','recovery_'+code,'stage'+str(nloss)):
                             unique[grp+'_unique'].add(st)
                             if not win:unique[grp+'_lost'].add(st)
                 else:
-                    for col in ('failures','markets','skip_seconds','seen_fill','seen_win','seen_gain','seen_bad2','seen_all'):
+                    for col in ('checks','known','local','matched','stops','stopped_known','delay','failures','markets','skip_seconds','seen_fill','seen_win','seen_gain','seen_bad2','seen_all'):
                         total[col]+=acc.retry_stats[col]
                 assert sum(bool(t['rejects']) for t in r)==acc.retry_stats['seen_fill']
                 if name=='clip':continue
@@ -271,13 +271,17 @@ def audit_room(a,accounts,d,p):
                         if j==len(z):return None
                         t=z[j]
                         return [t['start']//U,t['t'],t['side'],t['price'],t['gain'],t['after'],t['release_us']//U,t['first_error'],t['rejects']]
-                    detail=[point(l),point(r)] if name in ('refresh','postonly') and off==0 else []
+                    detail=[point(l),point(r)] if name in ('observed','shallow','observedguard') else []
                     cuts.append([k,off,int(y['ok']),j,len(l),len(r),x['free'],y['free'],int(old),earlier,detail])
         for key,val in unique.items():total[key]=len(val)
         assert total['markets']==total['seen_all']
         if name=='disable':assert not total['seen_fill']
-        if name=='refresh':assert total['seen_both']==total['seen_fill']
-        if name in ('clip','refresh'):
+        if total['checks']:
+            assert total['matched']<=total['known']<=total['checks']<=total['failures']
+            assert total['matched']<=total['local']<=total['checks']
+            assert total['stopped_known']<=total['stops']<=total['markets']
+            if name=='observed':assert total['stops']==total['local'] and total['matched']==total['stopped_known']
+        if name in ('clip','observed'):
             assert total['seen_all']==sum(total['seen_'+k] for k in ('other','unseen','pending','fill'))
             assert total['failures']==sum(total[z] for z in ['outside','outside_thin','buffer','buffer_thin','inside_thin'])
         stats[name]=a.clean(total)

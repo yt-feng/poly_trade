@@ -15,7 +15,16 @@ def admit(mode,new,ok,one):
     if mode in ('within','refresh','postonly') and not ok:return False
     return True
 
+def stop_here(mode,price,quantity):
+    if mode=='priced':return price
+    if mode=='shallow':return quantity
+    assert mode=='joint'
+    return price and quantity
+
 def verify_retry():
+    for a in [True,False]:
+        for b in [True,False]:
+            assert stop_here('joint',a,b)==(a and b) and stop_here('priced',a,b)==a and stop_here('shallow',a,b)==b
     assert [kind(px,.82,.01,size) for px,size in [(.83,6),(.83,2),(.82,5),(.82,4),(.81,4),(.81,6)]]==['outside','outside_thin','buffer','buffer_thin','inside_thin','inside']
     for a in (0,1):
         for b in (0,1):
@@ -44,12 +53,33 @@ class Track(e.Ledger):
         if self.v['cadence']!='fast' and not any((row[1]-f[0])%(self.p['step']*U)==0 for f in frames):return 'no_frame' 
         p=self.p; v=self.v
         self.failed_caps={}
-        rejected=[];clock_done=-1
+        rejected=[];clock_done=-1;checked=0
         observe=len(self.pref)<10 and row[0]<self.at+48*3600*U
         wait=-1;tries=0;last='no_signal'
         for frame in frames:
             t,b,f,arr=frame
             if t<=wait:continue
+            # Only read a current received snapshot, not the simulated cause.
+            if rejected and checked<len(rejected) and v.get('snapshot_gate'):
+                if b[0]<=clock_done:continue
+                checked=len(rejected)
+                prior_side=rejected[-1][0]
+                bound=self.failed_caps[prior_side][0]
+                raw,size=e.offer(b,prior_side)
+                affordable=raw+p['slip']<=bound+e.eps
+                shallow=size*p['depth']+e.eps<p['min_qty']
+                stop=stop_here(v['snapshot_gate'],affordable,shallow)
+                if observe:
+                    known=rejected[-1][1]=='depth'
+                    self.retry_stats['checks']+=1
+                    self.retry_stats['known']+=int(known)
+                    self.retry_stats['local']+=int(affordable and shallow)
+                    self.retry_stats['matched']+=int(known and affordable and shallow)
+                    self.retry_stats['stops']+=int(stop)
+                    self.retry_stats['stopped_known']+=int(stop and known)
+                    self.retry_stats['delay']+=(t-clock_done)/U
+                if stop:return 'veto'
+
             grid=(row[1]-t)%(p['step']*U)==0
             if v['cadence']=='normal' and not grid:continue
             if v['cadence']=='again' and not tries and not grid:continue

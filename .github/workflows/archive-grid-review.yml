@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: public-replay-1227-31
+  group: public-replay-1227-32
   cancel-in-progress: false
 jobs:
   combine:
@@ -32,7 +32,7 @@ jobs:
           path: handoff/
       - name: Verify clocks and seal results
         env:
-          PLAN: ${{ secrets.REVIEW_PLAN_1227_31 }}
+          PLAN: ${{ secrets.REVIEW_PLAN_1227_32 }}
           RECIPIENT: ${{ vars.QUALITY_FIRST_RECIPIENT_ID }}
         run: python tools/archive_grid_review.py combine
       - uses: actions/upload-artifact@v4
