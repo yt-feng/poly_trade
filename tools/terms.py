@@ -183,7 +183,7 @@ def finish(g,p):
         if name=='clip':
             stats[name]={k:round(v,6) for k,v in total.items()}
             continue
-        prefix='clipguard' if name=='observedguard' else 'clip'
+        prefix='clipguard' if name=='combinedguard' else 'clip'
         q=g['conditions'][prefix+'-'+name]['total']
         assert total['n']==q['n']==900
         assert total['ten_now']-total['ten_no']==q['new_ten']-q['old_ten']

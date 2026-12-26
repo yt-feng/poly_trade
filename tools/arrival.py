@@ -18,6 +18,7 @@ def debit_limit(cap,rate,prior,rule):
 def qty(rows,limit):return sum(q for px,q in rows if px<=limit+e.eps)
 def proof(tr,public,lag,mode):
     rows=public[tr['t']*U].get(str(lag),[])
+    if mode=='unit':return any(px<=tr.get('evidence_price',tr['price'])+e.eps and q>=tr['q']-e.eps for px,q in rows)
     if mode=='one':return any(px<=tr['price']+e.eps and q>=tr['q']-e.eps for px,q in rows)
     return qty(rows,tr.get('evidence_price',tr['price']) if mode=='paid' else tr['cap'])>=tr['q']-e.eps
 class Ledger(h.Account):

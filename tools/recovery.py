@@ -121,6 +121,12 @@ class Ledger(a.Ledger):
            rule=='cool' and early(self.v,prev,side,t,self.release) or rule=='pause' and pause(self.v['kind'],self.v['duration'],prev,t,self.release)):
             self.declined=True;self.skipped=True
             return None
+        if self.v.get('mix') and losses==1:
+            import mixture
+            z=mixture.measures(b,frames[0][2],side,cap,self.r,self.p['edge'])
+            if mixture.deny(z,self.v['mix']):
+                self.declined=True;self.skipped=True;self.denied.add(t)
+                return None
         mode=self.v.get('guard')
         if mode and losses==1:
             import signals
@@ -176,6 +182,10 @@ class Ledger(a.Ledger):
         frame=next(x for x in frames if x[0]==t)
         b=frame[1];spot=frame[2][1];spot=spot if tr['side']=='up' else 1-spot
         vol=e.offer(b,tr['side'])[1]
+        import mixture
+        tr['mix']=mixture.measures(b,frame[2],tr['side'],tr['cap'],self.r,self.p['edge'])
+        tr['single']=int(a.proof(tr,self.public_now,self.lag,'unit'))
+        if self.v.get('mode')=='unit':assert tr['single']
         tr['pre']=[round(b[3]-b[2],6),round(vol,4),round(spot,6),round(tr['after']-tr['gain'],6)]
         if self.stats_on and len(self.pref)<=10 and tr['release_us']<=self.at+48*3600*U:
             prior=self.pref[:-1];loss=sum(t['gain']<0 for t in prior)
@@ -241,7 +251,7 @@ def audit_room(a,accounts,d,p):
                 total['size6path']+=int(any(t['q']==6 for t in r))
                 total['size6']+=sum(t['q']==6 for t in r)
                 total['old6']+=sum(t['q']==6 for t in l)
-                if name in ('clip','observed'):
+                if name in ('clip','combined'):
                     total.update(acc.retry_stats)
                     for st,code,nloss,win in acc.retry_ids:
                         for grp in ('seen','recovery_'+code,'stage'+str(nloss)):
@@ -271,7 +281,7 @@ def audit_room(a,accounts,d,p):
                         if j==len(z):return None
                         t=z[j]
                         return [t['start']//U,t['t'],t['side'],t['price'],t['gain'],t['after'],t['release_us']//U,t['first_error'],t['rejects']]
-                    detail=[point(l),point(r)] if name in ('observed','shallow','observedguard') else []
+                    detail=[point(l),point(r)] if name in ('combined','combinedguard') else []
                     cuts.append([k,off,int(y['ok']),j,len(l),len(r),x['free'],y['free'],int(old),earlier,detail])
         for key,val in unique.items():total[key]=len(val)
         assert total['markets']==total['seen_all']
@@ -281,7 +291,7 @@ def audit_room(a,accounts,d,p):
             assert total['matched']<=total['local']<=total['checks']
             assert total['stopped_known']<=total['stops']<=total['markets']
             if name=='observed':assert total['stops']==total['local'] and total['matched']==total['stopped_known']
-        if name in ('clip','observed'):
+        if name in ('clip','combined'):
             assert total['seen_all']==sum(total['seen_'+k] for k in ('other','unseen','pending','fill'))
             assert total['failures']==sum(total[z] for z in ['outside','outside_thin','buffer','buffer_thin','inside_thin'])
         stats[name]=a.clean(total)
@@ -317,7 +327,10 @@ def one_block(tag):
             trace[tag][k]=[p['codes'].index(mark) for mark in z.tags]
             reasons[tag][k]=dict(Counter(z.tags[:576]))
             miss[tag][k]=z.blocked[:4]
-        return d,effects,byday,trades,trace,reasons,{tag:audit_room(a,accounts,d[tag],p)}
+        import mixture
+        cause=audit_room(a,accounts,d[tag],p)
+        cause['mixture']=mixture.audit(accounts,p,a)
+        return d,effects,byday,trades,trace,reasons,{tag:cause}
 
 def evaluate(panels,p):
     assert os.environ['GITHUB_ACTIONS']=='true'

@@ -44,18 +44,36 @@ def run(stage):
         d=unpack(key,bind(tag),buf)
         assert tag==d['tag']
         panels[tag]=d
-    result=c.evaluate(panels,p)
-    keep=p['sensitivity_profiles']
-    profiles={k:{**v,'ack_time':1} for k,v in p['runs'].items() if k in keep}
-    s={**p,'runs':profiles,'record':[],'room_profiles':p['sensitivity_rules'],
-       'sets':{k:arr for k,arr in p['sets'].items() if all(a in profiles for a in arr)},
-       'contrast_keys':p['sensitivity_pairs']}
-    stress=c.evaluate(panels,s)
-    result['response']={'joint':{k:v for k,v in stress['joint'].items() if k.endswith('18')},
-      'pairs':{k:v['total'] for k,v in stress['paired'].items()},
-      'totals':{k:{a:v[a] for a in ('total','recent','without')} for k,v in stress['conditions'].items()},
-      'audit':stress['audit']}
-    del stress
+    import mixture
+    assert mixture.verify()
+    result=mixture.finalize(c.evaluate(panels,p),p)
+    def compare(kind):
+        extended=kind=='calendar'
+        keep=list(p['runs']) if extended else [k for k in p['sensitivity_profiles'] if 'guard' not in k]
+        mods={'regime':True}
+        if kind=='response':mods.update(ack_time=1)
+        if kind=='unit':mods.update(mode='unit')
+        profiles={k:{**v,**mods} for k,v in p['runs'].items() if k in keep}
+        assert all(v['reference'] in profiles for v in profiles.values())
+        ss={**p,'runs':profiles,'record':[],'room_profiles':p['room_profiles'] if extended else [p['leader']],
+           'sets':{k:arr for k,arr in p['sets'].items() if all(a in profiles for a in arr)},
+           'contrast_keys':[pair for pair in p['contrast_keys'] if all(k+'1' in profiles for k in pair)]}
+        stress=mixture.finalize(c.evaluate(panels,ss),ss)
+        for t,rows in stress['blocks'].items():
+            if not extended or t not in list(stress['blocks'])[7:]:continue
+            for k in rows:
+                for o in rows[k]:
+                    assert rows[k][o]==result['blocks'][t][k][o]
+        payload={'n':len(profiles)*50,
+          'joint':{k:v for k,v in stress['joint'].items() if k.endswith('18')},
+          'pairs':{k:v['total'] for k,v in stress['paired'].items()},
+          'totals':stress['conditions'],'mixture':{k:v for k,v in stress['mixture'].items() if k!='by_day'},
+          'audit':stress['audit']}
+        if extended:
+            payload['paths']={t:{key:[[q['n'],q['wins'],q['free'],q['pending'],q['hours'],q['l1'],q['l2'],q['h48'],q['end'] if o=='0' else None,q.get('extra',0)] for o,q in d.items()] for key,d in rows.items() if key in p['sets']['clip18']+p['sets']['combined18']+p['sets']['clipguard18']+p['sets']['combinedguard18']} for t,rows in stress['blocks'].items()}
+        return payload
+    for kind in ('calendar','response','unit'):
+        result[kind]=compare(kind)
     fields=sorted({k for tag in result['blocks'].values() for profile in tag.values() for row in profile.values() for k in row})
     for tag in result['blocks'].values():
         for profile in tag.values():
@@ -65,7 +83,7 @@ def run(stage):
                 assert {k:n for k,n in zip(fields,profile[key]) if n!=''}==row
     result['columns']=fields
     doc=dict(checks=pre,version=1,source=cfg['source'],run=os.environ['GITHUB_RUN_ID'],commit=cfg['commit'],config=digest,
-      result={'observation':result},live_orders_enabled=False,actual_fills=0,verified_canary_fills=0)
+      result={'combinations':result},live_orders_enabled=False,actual_fills=0,verified_canary_fills=0)
     out=Path('sealed-delivery')
     out.mkdir(mode=0o700)
     vault.write_new(out/'part-0000.vault',vault.seal(vault.canonical(doc),recipient,rid))
