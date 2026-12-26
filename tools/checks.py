@@ -164,8 +164,16 @@ def run(root,config):
         folder=root/name
         if name=='dec21':
             import milli
+            try:trades=milli.index_prints(folder)
+            except Exception as ex:
+                result['print_error']=type(ex).__name__
+                trades=None
             for tag,fn in [('events',milli.days),('bars',milli.bars)]:
-                out=walk(fn(folder,p),p,None,True)
+                try:out=walk(fn(folder,p),p,trades,True)
+                except Exception as exc:
+                    import traceback
+                    out=dict(error=type(exc).__name__,locations=[(Path(t.filename).name,t.lineno) for t in traceback.extract_tb(exc.__traceback__)])
+                    if type(exc).__module__ in ('_duckdb','duckdb'):out.update(sql=str(exc).splitlines()[0][:200])
                 result[tag]=out
         else:
             if name=='oct01':import extract as lib

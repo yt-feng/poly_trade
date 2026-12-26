@@ -12,7 +12,7 @@ jobs:
   offline:
     if: github.repository == 'yt-feng/poly_trade' && github.actor == 'yt-feng' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,11 +24,11 @@ jobs:
         run: python -m pip install -q -r requirements-vault.txt duckdb==1.4.3
       - name: Confirm archive and check invariants
         env:
-          PLAN: ${{ secrets.REVIEW_PLAN_1226_07 }}
+          PLAN: ${{ secrets.REVIEW_PLAN_1226_08 }}
         run: python tools/archive_grid_review.py prepare
       - name: Reconcile historical clocks and seal
         env:
-          PLAN: ${{ secrets.REVIEW_PLAN_1226_07 }}
+          PLAN: ${{ secrets.REVIEW_PLAN_1226_08 }}
           RECIPIENT: ${{ vars.QUALITY_FIRST_RECIPIENT_ID }}
         run: python tools/archive_grid_review.py run
       - uses: actions/upload-artifact@v4

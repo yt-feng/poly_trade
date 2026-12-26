@@ -184,3 +184,21 @@ def days(root, p):
 def bars(root, p):
     """Same shape, separate end-of-second baseline; never available before s+1."""
     yield from _read(root, p, "bars")
+
+def index_prints(root):
+    db=duckdb.connect(":memory:",config={"threads":2,"memory_limit":"2GB"})
+    idx=defaultdict(list)
+    try:
+        for day in DATES:
+            q="""SELECT open_ts_ms*1000, (t.recv_ts_ns+999)//1000, t.exchange_ts_ms*1000,
+                t.token_id=m.token_up_id, t.price,t.size
+                FROM read_parquet(?) t JOIN read_parquet(?) m USING(market_id)
+                WHERE t.token_id IN (m.token_up_id,m.token_down_id)
+                AND UPPER(t.taker_side)='BUY' AND t.exchange_ts_ms >= m.close_ts_ms-70000
+                AND t.exchange_ts_ms<m.close_ts_ms AND t.recv_ts_ns>=t.exchange_ts_ms*1000000
+                ORDER BY 1,2"""
+            for st,r,x,up,px,vol in _rows(db.execute(q,[str(Path(root)/'data'/k/(day+'.parquet')) for k in ('trades','markets')])):
+                if px and vol and vol>0:
+                    idx[(st,'up' if up else 'down')].append((r,x,px,vol))
+        return idx
+    finally:db.close()
