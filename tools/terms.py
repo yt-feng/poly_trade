@@ -121,6 +121,44 @@ def finish(g,p):
     for key in ('effects','stages','byday','miss'):g.pop(key,None)
     for row in g['trace'].values():
         for k,v in row.items():row[k]=''.join(format(i,'x') for i in v)
+    def totals(base,name,tags):
+        q=Counter()
+        for t in tags:
+            for u,v in zip(p['sets'][base+'18'],p['sets'][name+'18']):
+                for off in p['offsets']:
+                    l,r=[g['blocks'][t][key][str(off)] for key in (u,v)]
+                    q['n']+=1
+                    for mark,rec in (('old_',l),('new_',r)):
+                        q[mark+'cash']+=rec['free']
+                        q[mark+'ten']+=int(rec['n']==10)
+                        q[mark+'pass']+=int(rec['ok'])
+                        q[mark+'fail9']+=int(not rec['ok'] and rec['wins']==9 and rec['n']==10)
+                        q[mark+'multi']+=bool(rec['l2'])
+                        q[mark+'six']+=bool(rec.get('extra'))
+                        q[mark+'more']+=rec.get('extra',0)
+                        q[mark+'time']+=rec['hours'] if rec['n']==10 else 0
+                        q[mark+'above']+=int(rec['h48'][1]>10)
+                        q[mark+'balance']+=rec['h48'][1]
+                        q[mark+'low']+=int(rec['free']<5)
+                    q['faster']+=int(r['n']==l['n']==10 and r['hours']<l['hours'])
+                    q['slower']+=int(r['n']==l['n']==10 and r['hours']>l['hours'])
+                    q['added']+=int(r['ok'] and not l['ok'])
+                    q['lost']+=int(l['ok'] and not r['ok'])
+                    q['up']+=int(r['free']>l['free'])
+                    q['down']+=int(r['free']<l['free'])
+                    q['ten_new']+=int(r['n']==10 and l['n']<10)
+                    q['ten_lost']+=int(r['n']<10 and l['n']==10)
+        assert q['new_pass']-q['old_pass']==q['added']-q['lost']
+        assert q['new_ten']-q['old_ten']==q['ten_new']-q['ten_lost']
+        for prefix in ('old_','new_'):
+            q[prefix+'hours']=q[prefix+'time']/q[prefix+'ten'] if q[prefix+'ten'] else 0
+            for label in ('cash','balance'):q[prefix+label]/=q['n']
+        return {k:round(v,6) for k,v in q.items()}
+    g['conditions']={}
+    for base,k in p['contrast_keys']:
+        z={'total':totals(base,k,g['blocks'])}
+        z.update({t:totals(base,k,[t]) for t in g['blocks']})
+        g['conditions'][base+'-'+k]=z
     return g
 
 def verify(p,r,a):
