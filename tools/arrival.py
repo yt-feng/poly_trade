@@ -42,6 +42,10 @@ class Ledger(h.Account):
         self.public_now=public;self.screened=False
         clock=self.v['clock']
         self.lag=clock if clock in (1,2) else 1+((row[0]//(300*U)+clock)%2)
+        if clock in (5,6):
+            import hashlib
+            bit=hashlib.sha256(str(row[0]//U).encode('ascii')).digest()[0]%2
+            self.lag=1+(bit if clock==5 else 1-bit)
         super().replay(row,frames,obs,public)
         if self.screened:self.events['debits']+=1
         if self.tags[-1] in ('positive','negative'):
