@@ -26,7 +26,7 @@ jobs:
         run: python tools/archive_grid_review.py prepare
       - name: Reconcile historical clocks and seal
         env:
-          PLAN: ${{ secrets.REVIEW_PLAN_1226_04 }}
+          PLAN: ${{ secrets.REVIEW_PLAN_1226_06 }}
           RECIPIENT: ${{ vars.QUALITY_FIRST_RECIPIENT_ID }}
         run: python tools/archive_grid_review.py run
       - uses: actions/upload-artifact@v4

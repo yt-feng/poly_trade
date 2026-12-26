@@ -138,3 +138,27 @@ def days(root, p):
                 raise ValueError("Unmatched market snapshots")
     finally:
         db.close()
+
+
+def trade_index(root,p):
+    # Used only for corroboration after every decision and transfer is fixed.
+    from collections import defaultdict
+    by_leg=defaultdict(list)
+    db=duckdb.connect(":memory:",config={"threads":1,"memory_limit":"2GB"})
+    try:
+        for day in p['days']:
+            path=Path(root)/'trades'/('date='+day)/'part-0.parquet'
+            cursor=db.execute("""
+                SELECT epoch_us(m.start_time), epoch_us(t.local_timestamp),
+                       epoch_us(t."timestamp"), lower(t.outcome), t.price, t.size
+                FROM read_parquet(?,hive_partitioning=false) t
+                JOIN read_parquet(?,hive_partitioning=false) m USING (market_slug)
+                WHERE upper(t.side)='BUY' AND t.local_timestamp < m.end_time::TIMESTAMP
+                  AND epoch_us(t.local_timestamp) >= epoch_us(m.end_time)-70000000
+                ORDER BY 1,2,3""",[str(path),str(Path(root)/'markets.parquet')])
+            for start,r,clock,s,px,q in _stream(cursor):
+                if s in ('yes','no') and px and q and clock and q>0 and clock<=r:
+                    by_leg[start,'up' if s=='yes' else 'down'].append((r,clock,px,q))
+        return by_leg
+    finally:
+        db.close()

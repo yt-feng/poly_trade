@@ -1,6 +1,6 @@
 """Offline comparison of time-weighted forecasts. PMData historical observations only."""
 import bisect,collections,math,statistics
-from extract import days
+from extract import days, trade_index
 U=10**6
 eps=1e-8
 def obs(feed,t,upto,p):
@@ -74,9 +74,9 @@ def cost(px,q,r):
 class Ledger:
     def __init__(self,p,k,at):
         self.p,self.k,self.at=p,k,at
-        self.amt=p['stress'] if k=='amount' else p['amount']
+        self.amt=p['stress']
         self.r=p['old'] if k=='old' else p['fee']
-        self.lag=p['slow'] if k=='slow' else p['lag']
+        self.lag=p['slow'] if k in ('slow','fast_slow') else p['lag']
         self.cash=p['cash']
         self.release=0
         self.pref=[]
@@ -114,14 +114,14 @@ class Ledger:
         q=min(q,math.floor(vol*p['depth']+eps))
         if q<p['min_qty']:return 'thin'
         while q>=p['min_qty'] and cost(cap,q,self.r)>self.cash*p['fraction']+eps:q-=1
-        if q<p['min_qty'] or q*cap+eps<self.amt:return 'budget'
+        if q<p['min_qty'] or q*(cap-p['slip'] if self.k=='raw' else cap)+eps<self.amt:return 'budget'
         self.m['attempts']+=1
         b=arrivals.get(self.lag)
         if not b:return 'missing'
         raw,vol=offer(b,s)
         paid=round(raw+p['slip'],6)
         if paid>cap+eps:return 'price'
-        if q*paid+eps<self.amt:return 'amount'
+        if q*paid+eps<self.amt:self.m['cheaper_than_floor']+=1
         if vol*p['depth']+eps<q:return 'depth'
         debit=cost(paid,q,self.r)
         before=self.cash
@@ -129,14 +129,13 @@ class Ledger:
         self.cash-=debit
         self.m['entered_'+s]+=1
         if w not in ('up','down') or not rec or rec<en:
-            self.lock=dict(t=t//U,side=s,cost=round(debit,6),q=q)
+            self.lock=dict(start=st,cap=cap,t=t//U,side=s,cost=round(debit,6),q=q)
             return 'unknown'
         self.release=max(en+p['release']*U,rec)
         self.cash+=int(w==s)*q
         pnl=self.cash-before
         self.pnl.append(pnl)
-        if len(self.pref)<p['n']:
-            self.pref.append(dict(t=t//U,side=s,fill_us=b[0],release_us=self.release,score=round(score,6),
+        self.pref.append(dict(start=st,cap=cap,t=t//U,side=s,fill_us=b[0],release_us=self.release,score=round(score,6),
                 price=paid,q=q,debit=round(debit,6),after=round(self.cash,6),gain=round(pnl,6),
                 hours=round((self.release-self.at)/(3600*U),6)))
         return 'positive' if pnl>0 else 'negative'
@@ -148,7 +147,7 @@ class Ledger:
            first_ex_best=round(sum(self.pnl[:n])-max([0]+self.pnl[:n]),6),stats=self.m,trace=''.join(self.trace))
 
 def review(root,p):
-    profiles=['primary','old','slow','amount','direct','spot','book']
+    profiles=['primary','old','slow','raw','direct','fast','fast_slow']
     d=p['block']*p['perday']
     logs={}
     codes={}
@@ -161,17 +160,29 @@ def review(root,p):
         diag['markets']+=1
         diag['labeled']+=int(w in ('up','down'))
         diag['book_rows']+=len(books)
-        fr=frames(row,p)
+        dense=frames(row,{**p,'step':1})
+        fr=[x for x in dense if (en-x[0])//U%p['step']==0]
         diag['valid_frames']+=len(fr)
         diag['markets_with_frames']+=int(bool(fr))
         for k in ('all',str(i//d+1)):
             if k not in logs:logs[k]={s:Ledger(p,s,st) for s in profiles}
             for l in logs[k].values():
-                tag=l.step(row,fr)
+                tag=l.step(row,dense if l.k.startswith('fast') else fr)
                 if tag not in codes:codes[tag]=chr(ord('A')+len(codes))
                 l.trace.append(codes[tag])
                 l.m[tag]+=1
     assert diag['markets']==len(p['days'])*p['perday']
+    idx=trade_index(root,p)
+    for log in logs.values():
+        for l in log.values():
+            for tr in l.pref:
+                start=tr['fill_us']
+                deadline=start+p['witness']*U
+                prints=idx.get((tr['start'],tr['side']),[])
+                volume=sum(q for r,clock,px,q in prints if start<=clock<=r<=deadline and px<=tr['cap']+eps)
+                tr['volume']=round(volume,4)
+                l.m['supported']+=int(volume+eps>=tr['q'])
+            l.pref=l.pref[:p['n']]
     return dict(audit=diag,codes=codes,first_us=start,blocks={k:{s:l.report() for s,l in v.items()} for k,v in logs.items()})
 
 def sanity(p):
