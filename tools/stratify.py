@@ -5,7 +5,7 @@ import arrival as a,sizing as s
 U=a.U
 
 def active(v,prev,first):
-    if not s.eligible(prev):return None
+    if not s.eligible(prev) or v.get('initial') and not first:return None
     mode=v.get('branch')
     if not mode or v.get('subsequent') and first:return None
     k=len(prev)+1
@@ -64,18 +64,15 @@ def examine(ac,table,p):
             c['second' if i<20 else 'following']+=1
             c['repeated']+=int(len(below)>1)
             c['unfinished']+=int(len(x)<20)
-            if g in ('base','low','high'):
+            if g in ('base','small','initial'):
                 crossings.append([g,j,o,i+1,len(below),x[i-1]['after'],q['f'],q['balance'],q['cash'],*brief(y),brief(x[below[0]])[0]])
-        for l,r in [('base','low'),('base','high'),('base','index'),('base','small'),('scale','variable'),('index','low')]:
+        for l,r in [('base','small'),('scale','larger'),('unit','unitsmall'),('delay','delaysmall'),('joint','jointsmall')]:
             w,v=[a.settled(ac[g,j,o],48)[:10] for g in (l,r)]
             pos=0
             while pos<min(len(w),len(v)) and a.trade(w[pos])==a.trade(v[pos]):pos+=1
             if pos==max(len(w),len(v)):continue
             assert s.eligible(w[:pos])
-            if r=='low':assert pos+1 in range(3,8)
-            if r=='high':assert pos+1 in range(7,10)
-            if l=='index' and r=='low':assert pos+1==7
-            if r=='index':assert pos+1<=6
+            assert s.units(w[pos-1]['after'])*3//5<5000000
             left,right=table[l][ix],table[r][ix]
             if left['ok']!=right['ok']:
                 cases.append([l,r,j,o,int(right['ok']),pos,w[pos-1]['after'],[brief(t) for t in w[pos:]],[brief(t) for t in v[pos:]]])
@@ -104,7 +101,7 @@ def aggregate(packs,p):
         joint=lambda k,t:(k,t['start'],t['t'],t['side']),balance=lambda k,t:(k,s.units(t['after']-t['gain'])))
     for k,fn in specs.items():match[k]=overlap(rows,fn)
     attrib={}
-    for g in ('base','low','high'):
+    for g in ('base','small','initial'):
         by=defaultdict(list)
         for row in crossings:
             if row[1]!=g:continue

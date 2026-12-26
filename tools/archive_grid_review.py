@@ -1,50 +1,70 @@
-"""Run once on a GitHub-hosted worker. Only encrypted output leaves the worker."""
-import os,sys,hashlib,subprocess,traceback
+"""Trusted cloud workers only. Intermediate panels are authenticated and encrypted in transit."""
+import os,sys,json,hashlib,base64,zlib,traceback,shutil
 from pathlib import Path
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 import research_vault as vault
 
-# Source revisions and attribution travel with the sealed results.
-def prepare(root):
-    root.mkdir(mode=0o700)
-    cfg=vault.load_json_bytes(os.environ.pop('PLAN').strip().encode(),40000)
-    assert cfg['repository']==os.environ['GITHUB_REPOSITORY'] and cfg['commit']==os.environ['GITHUB_SHA']
-    assert all(t['dataset']=='Fahri-5/updown-5m-polymarket-raw' for t in cfg['source'].values())
+def pack(key,info,obj):
+    nonce=os.urandom(12)
+    return nonce+AESGCM(key).encrypt(nonce,zlib.compress(json.dumps(obj,separators=(',',':'),allow_nan=False).encode(),3),info)
 
-def process(path):
+def unpack(key,info,blob):
+    return json.loads(zlib.decompress(AESGCM(key).decrypt(blob[:12],blob[12:],info)))
+
+def run(stage):
+    assert os.environ['GITHUB_ACTIONS']=='true'
+    wire=base64.b64decode(os.environ.pop('PLAN').strip(),validate=True)
+    key=wire[:32]
+    raw=zlib.decompress(wire[32:])
+    cfg=vault.load_json_bytes(raw,195000)
+    assert cfg['repository']==os.environ['GITHUB_REPOSITORY'] and cfg['commit']==os.environ['GITHUB_SHA']
+    assert cfg['source']['labels']['dataset']=='RabbitGo777/polymarket-updown-10s'
+    assert cfg['source']['daily']['dataset']=='Fahri-5/updown-5m-polymarket-raw'
+    assert cfg['source']['race']['dataset']=='Tr4m0ryp/polymarket-btc-feedrace'
+    root=Path(os.environ['RUNNER_TEMP'])/'public-input'
+    import engine,waiting as c
+    p=cfg['parameters']['base']
+    assert hashlib.sha256(Path(engine.__file__).read_bytes()).hexdigest()==cfg['parameters']['sha']
+    digest=hashlib.sha256(raw).hexdigest()
+    pre=engine.sanity(p)
+    assert c.verify(p)
+    if stage=='prepare':
+        root.mkdir(mode=0o700)
+        return
     rid=os.environ['RECIPIENT']
     recipient=vault.load_json_bytes(vault.read_bounded('research_vault/recipient.json',4096),4096)
     vault.validate_recipient(recipient,rid)
-    raw=os.environ.pop('PLAN').strip().encode()
-    cfg=vault.load_json_bytes(raw,40000)
-    assert cfg['repository']==os.environ['GITHUB_REPOSITORY'] and cfg['commit']==os.environ['GITHUB_SHA']
-    import engine,coverage_check as study
-    checks=engine.sanity(cfg['parameters']['base'])
-    params=cfg['parameters']
-    tag=params['base']['order'][int(os.environ['PARTITION'])]
-    params['base']['windows']={tag:params['base']['windows'][tag]}
-    result=study.run(path,params,cfg['source'])
-    doc=dict(checks=checks,version=1,source=cfg["source"],run=os.environ['GITHUB_RUN_ID'],commit=cfg['commit'],
-             config=hashlib.sha256(raw).hexdigest(),result=result,live_orders_enabled=False,
-             actual_fills=0,verified_canary_fills=0)
+    assert rid==cfg['recipient']
+    def bind(tag):return (p['panel_digest']+'/'+tag).encode()
+    assert stage=='combine'
+    panels={}
+    for i,tag in enumerate(p['order']):
+        buf=(Path('handoff')/('offline-panel-'+str(i))/'panel.bin').read_bytes()
+        assert 0<len(buf)<14000000
+        d=unpack(key,bind(tag),buf)
+        assert tag==d['tag']
+        panels[tag]=d
+    import periods
+    result=periods.execute(panels,p)
+    fields=sorted({k for tag in result['blocks'].values() for profile in tag.values() for row in profile.values() for k in row})
+    for tag in result['blocks'].values():
+        for profile in tag.values():
+            for key,row in profile.items():
+                assert False not in [type(n)==str for n in row]
+                profile[key]=[row.get(k,'') for k in fields]
+                assert {k:n for k,n in zip(fields,profile[key]) if n!=''}==row
+    result['columns']=fields
+    doc=dict(checks=pre,version=1,source=cfg['source'],run=os.environ['GITHUB_RUN_ID'],commit=cfg['commit'],config=digest,
+      result={'capacity':result},live_orders_enabled=False,actual_fills=0,verified_canary_fills=0)
     out=Path('sealed-delivery')
     out.mkdir(mode=0o700)
     vault.write_new(out/'part-0000.vault',vault.seal(vault.canonical(doc),recipient,rid))
-    status=dict(version=1,status='complete',stage='sealed_delivery',strategy_evaluated=False,
-        live_orders_enabled=False,plaintext_published=False,sealed_parts=1)
-    vault.write_new(out/'status.json',vault.canonical(status)+b'\n')
+    vault.write_new(out/'status.json',vault.canonical(dict(version=1,status='complete',stage='sealed_delivery',strategy_evaluated=True,
+        live_orders_enabled=False,plaintext_published=False,sealed_parts=1))+b'\n')
 
 if __name__=='__main__':
-    assert os.environ['GITHUB_ACTIONS']=='true'
     os.umask(0o077)
-    path=Path(os.environ['RUNNER_TEMP'])/'public-input'
-    try:
-        if sys.argv[1]=='prepare':prepare(path)
-        elif sys.argv[1]=='run':process(path)
-        else:raise ValueError('stage')
-    except Exception as e:
-        print('Stopped',type(e).__name__,[t.lineno for t in traceback.extract_tb(e.__traceback__)],file=sys.stderr)
+    try:run(sys.argv[1])
+    except Exception as exc:
+        print('Stopped',type(exc).__name__,[(Path(t.filename).name,t.lineno) for t in traceback.extract_tb(exc.__traceback__)],file=sys.stderr)
         raise SystemExit(1) from None
-    finally:
-        if sys.argv[1]=='run':
-            import shutil
-            shutil.rmtree(path,ignore_errors=True)
