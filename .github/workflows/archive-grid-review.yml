@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: public-replay-1227-5
+  group: public-replay-1227-6
   cancel-in-progress: false
 jobs:
   offline:
@@ -31,21 +31,48 @@ jobs:
         run: python -m pip install -q -r requirements-vault.txt duckdb==1.4.3 numpy==2.2.6 pyarrow==19.0.1 orjson==3.10.18 isal
       - name: Confirm archive and check invariants
         env:
-          PLAN: ${{ secrets.REVIEW_PLAN_1227_5 }}
+          PLAN: ${{ secrets.REVIEW_PLAN_1227_6 }}
         run: python tools/archive_grid_review.py prepare
       - name: Reconcile historical clocks and seal
         env:
-          PLAN: ${{ secrets.REVIEW_PLAN_1227_5 }}
+          PLAN: ${{ secrets.REVIEW_PLAN_1227_6 }}
           RECIPIENT: ${{ vars.QUALITY_FIRST_RECIPIENT_ID }}
         run: python tools/archive_grid_review.py run
       - uses: actions/upload-artifact@v4
         with:
-          name: archive-envelope-${{ matrix.partition }}
+          name: offline-panel-${{ matrix.partition }}
+          path: handoff/
+          retention-days: 3
+          if-no-files-found: error
+  combine:
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -q -r requirements-vault.txt duckdb==1.4.3
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: offline-panel-*
+          path: handoff/
+      - name: Verify clocks and seal results
+        env:
+          PLAN: ${{ secrets.REVIEW_PLAN_1227_6 }}
+          RECIPIENT: ${{ vars.QUALITY_FIRST_RECIPIENT_ID }}
+        run: python tools/archive_grid_review.py combine
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archive-envelope-0
           path: sealed-delivery/
           retention-days: 3
           if-no-files-found: error
   record:
-    needs: offline
+    needs: combine
     runs-on: ubuntu-latest
     timeout-minutes: 24
     permissions:
@@ -57,7 +84,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: python -m pip install -q -r requirements-vault.txt
+      - run: python -m pip install -q -r requirements-vault.txt duckdb==1.4.3
       - uses: actions/download-artifact@v4
         with:
           pattern: archive-envelope-*
@@ -68,7 +95,7 @@ jobs:
           RECIPIENT: ${{ vars.QUALITY_FIRST_RECIPIENT_ID }}
         run: |
           set -eu
-          for i in 0 1 2 3 4 5 6 7 8 9; do
+          for i in 0; do
             retry=0
             until python tools/publish_targeted_journal_episode.py --source "sealed-delivery/archive-envelope-$i" \
               --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
