@@ -24,11 +24,11 @@ jobs:
         run: python -m pip install -q -r requirements-vault.txt duckdb==1.4.3
       - name: Confirm archive and check invariants
         env:
-          PLAN: ${{ secrets.REVIEW_PLAN_1226_12 }}
+          PLAN: ${{ secrets.REVIEW_PLAN_1226_14 }}
         run: python tools/archive_grid_review.py prepare
       - name: Reconcile historical clocks and seal
         env:
-          PLAN: ${{ secrets.REVIEW_PLAN_1226_12 }}
+          PLAN: ${{ secrets.REVIEW_PLAN_1226_14 }}
           RECIPIENT: ${{ vars.QUALITY_FIRST_RECIPIENT_ID }}
         run: python tools/archive_grid_review.py run
       - uses: actions/upload-artifact@v4

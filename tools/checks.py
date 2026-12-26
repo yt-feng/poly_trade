@@ -130,9 +130,9 @@ def walk(data,p,trades,dual=False):
         audit['book']+=int(bool(book))
         audit['feeds']+=int(bool(spots and twaps))
         assert all(all(a[0]<=b[0] for a,b in zip(seq,seq[1:])) for seq in (book,spots,twaps))
-        wide=e.frames(row,{**p,'last':p['tail_end']})
+        wide=e.frames(row[:7],{**p,'last':p['tail_end']})
         base=[x for x in wide if x[0]<=en-p['last']*U]
-        assert base==e.frames(row,p)
+        assert base==e.frames(row[:7],p)
         neg=[]
         if dual:
             negbook=[(r,x,round(1-a,6),round(1-b,6),aq,bq) if 0<b<a<1 else (r,x,0.,0.,0.,0.)
@@ -200,7 +200,7 @@ def rejected(row,base,acc,trades,idx):
     spot=ft[2][1] if s=='up' else 1-ft[2][1]
     byclock=[]
     for lag in (1,2,3,4,5):
-        tick=e.frames(row,{**p,'first':(row[1]-t)//U,'last':(row[1]-t)//U,'lag':lag})[0][3].get(lag)
+        tick=e.frames(row[:7],{**p,'first':(row[1]-t)//U,'last':(row[1]-t)//U,'lag':lag})[0][3].get(lag)
         if tick:
             x,size=e.offer(tick,s)
             byclock.append(dict(lag=lag,raw=x,vol=size,at=tick[0],enough=size*p['depth']+e.eps>=q,inside=x<=cap+e.eps,
@@ -260,7 +260,7 @@ def run(root,config):
     shifts={'main':(0,864),'window0':(0,576),'window12':(144,720),'window24':(288,864)}
     groups={key:{} for key in shifts}
     for i,row in enumerate(milli.days(path,p)):
-        fr=e.frames(row,p)
+        fr=e.frames(row[:7],p)
         for name,(lo,hi) in shifts.items():
             if not lo<=i<hi:continue
             g=groups[name]
