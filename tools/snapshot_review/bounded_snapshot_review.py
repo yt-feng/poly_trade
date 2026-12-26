@@ -104,7 +104,7 @@ def proposal(row,p,mode,cash,scaled):
     n=max(p['min_units'],math.floor(cash*p['scale']+EPS)) if scaled else math.inf
     return s,n
 
-def try_buy(row,plan,p,mode,cash,r,floor):
+def try_buy(row,plan,p,mode,cash,r,floor,strict=False):
     t,_,mid,c,pre,fav,delta,e,ent,ex=row
     s,n=plan
     a,ask,bid=pre[s]
@@ -118,11 +118,17 @@ def try_buy(row,plan,p,mode,cash,r,floor):
         if not p['slip']<e<1 or net(e-p['slip'],r)-cost(paid,r)+EPS<p['edge']:
             return 'limit'
     elif raw>a+EPS:return 'limit'
-    if mode=='support' and pressure<depth:return 'lost_support'
+    if not strict and mode=='support' and pressure<depth:return 'lost_support'
     price=cost(paid,r)
     cap=math.floor(depth*p['depth']+EPS)
     budget=math.floor(cash*p['fraction']/price+EPS)
-    q=min(cap,budget,n)
+    if strict:
+        budget=math.floor(cash*p['fraction']/cost(a+p['slip'],r)+EPS)
+        fixed=min(n,budget)
+        if cap<fixed:return 'entry_depth'
+        q=fixed
+    else:
+        q=min(cap,budget,n)
     if q<p['min_units'] or q*paid+EPS<floor:
         if cap<p['min_units'] or cap*paid+EPS<floor:return 'entry_depth'
         return 'budget_or_minimum'
@@ -138,117 +144,85 @@ def finish(log,cash):
                 closed_pnl=round(sum(pnl),6),without_best=round(sum(pnl)-max([0]+pnl),6),
                 prefix_ex_best=round(sum(changes)-max([0]+changes),6),prefix_wins=sum(x>0 for x in changes))
 
-def run(rows,p,mode,r,floor,scaled=True,allow=False):
-    cash=p['cash']
-    log=record(rows[0][0])
-    reasons=log['counts']
+def account(rows,p,strict,stress):
+    r,rate=p['fees']
+    cash=shadow=p['cash']
     release=0
+    stats=Counter()
+    prefix=[]
+    pnl=[]
+    lock=None
+    start=rows[0][0]
+    audit=[]
     for row in rows:
         t,_,mid,c,pre,fav,delta,e,ent,ex=row
-        plan=proposal(row,p,mode,cash,scaled)
-        if not plan:continue
-        reasons['signals']+=1
-        if log['locked']:
-            reasons['blocked']+=1
+        if lock:
+            audit.append('locked')
+            continue
+        plan=proposal(row,p,'support',shadow,True)
+        if plan is None:
+            audit.append('no_signal')
             continue
         if t<=release:
-            reasons['waiting']+=1
+            audit.append('waiting')
             continue
-        position=try_buy(row,plan,p,mode,cash,r,floor)
-        if isinstance(position,str):
-            reasons[position]+=1
+        if strict and (pre[fav][0]+p['slip']>=1 or pre[fav][0]*p['min_units']<p['base_amount']):
+            audit.append('cap')
             continue
-        s,q,debit=position
-        assert cash+EPS>=debit
-        cash-=debit
-        reasons['opened']+=1
-        res=exit_at(row,p,s,q,r,allow)
-        if isinstance(res,str):
-            log['locked']=dict(decision=t,entry=ent[0],reason=res,q=q,debit=round(debit,6),observed_depth=ex[1][s][1][1] if ex else None)
+        pos=try_buy(row,plan,p,'support',shadow,r,p['base_amount'],strict)
+        if isinstance(pos,str):
+            audit.append(pos)
             continue
-        last,sale,idx=res
-        assert t<ent[0]<last<c
-        release=c+p['release']
-        reasons['retry_success']+=int(idx>0)
-        cash+=sale*q
-        change=sale*q-debit
-        log['pnl'].append(change)
-        if len(log['prefix'])<p['n']:
-            log['prefix'].append(dict(decision=t,entry=ent[0],exit=last,release=release,side=s,q=q,debit=round(debit,6),retry=idx,
-                delta=round(change,6),after=round(cash,6),hours=round((release-log['start'])/3600,4)))
-    assert reasons['opened']==len(log['pnl'])+int(bool(log['locked']))
-    return finish(log,cash)
-
-def pair(rows,p,r,floor,slip,depth):
-    cash=p['cash']
-    log=record(rows[0][0])
-    m=log['counts']
-    release=0
-    for row in rows:
-        t,_,mid,c,pre,fav,delta,e,ent,ex=row
-        limits=[pre[s][0]+slip for s in S]
-        if sum(limits)-2*slip<1-EPS:m['gross']+=1
-        unit=sum(cost(x,r) for x in limits)
-        if unit>=1-EPS or min(limits)<=0 or max(limits)>=1:continue
-        m['net']+=1
-        qmin=max(p['min_units'],math.ceil(floor/min(limits)-EPS))
-        cap=math.floor(min(pre[s][1] for s in S)*depth+EPS)
-        if cap>=qmin and unit*qmin<=p['cash']+EPS:m['fixed_budget']+=1
-        if log['locked'] or t<=release:
-            m['blocked']+=1
-            continue
-        q=min(cap,math.floor(cash/unit+EPS))
-        if q<qmin:
-            m['size_or_budget']+=1
-            continue
-        if ent is None:
-            m['missing']+=1
-            continue
-        legs=[]
-        for s,limit in zip(S,limits):
-            price,vol=ent[1][s][0]
-            amt=price+slip
-            if 0<price and amt<=limit+EPS and vol*depth+EPS>=q and amt*q+EPS>=floor:
-                legs.append((s,cost(amt,r)*q))
-        if not legs:
-            m['none']+=1
-            continue
+        s,q,debit=pos
+        ask=ent[1][s][0][0]+p['slip']
+        true_debit=round(q*cost(ask,rate),5)
         before=cash
-        cash-=sum(x[1] for x in legs)
-        assert cash>=-EPS
-        if len(legs)==1:
-            s=legs[0][0]
-            m['only_'+s]+=1
-            response=exit_at(row,p,s,q,r,False)
-            if isinstance(response,str):
-                log['locked']=dict(side=s,q=q,decision=t,reason=response)
-                continue
-            cash+=response[1]*q
-        else:
-            m['both']+=1
-            cash+=q
+        shadow-=debit
+        cash-=true_debit
+        assert cash+EPS>=shadow>=-EPS
+        observed=exit_at(row,p,s,q,r,False)
+        if isinstance(observed,str) or ex[1][s][1][0]<=p['slip']+stress or ask+stress>=1:
+            lock=dict(t=t,reason=observed if isinstance(observed,str) else 'stress_price',q=q,debit=true_debit)
+            audit.append('open')
+            continue
+        last,sale,_=observed
+        bid=ex[1][s][1][0]-p['slip']
+        proceeds=round(q*net(bid,rate),5)
+        shadow+=sale*q
+        cash+=proceeds
+        assert cash+EPS>=shadow and release<t<ent[0]<last<c
         release=c+p['release']
-        log['pnl'].append(cash-before)
-        if len(log['prefix'])<p['n']:
-            log['prefix'].append(dict(decision=t,q=q,legs=len(legs),after=round(cash,6),delta=round(cash-before,6),hours=round((release-log['start'])/3600,4)))
-    return finish(log,cash)
+        val=cash-before
+        pnl.append(val)
+        audit.append('win' if val>0 else 'loss')
+        if len(prefix)<p['n']:
+            prefix.append(dict(t=t,buy=ent[0],sell=last,release=release,hours=round((release-start)/3600,5),
+                side=s,q=q,ask=round(ask,6),bid=round(bid,6),display=ex[1][s][1][1],debit=true_debit,
+                proceeds=proceeds,after=round(cash,6),change=round(val,6),base=round(shadow,6),
+                buffer=round(cash-shadow,6)))
+    stats.update(audit)
+    first=pnl[:p['n']]
+    assert len(audit)==len(rows)
+    return dict(start=start,stop=rows[-1][0],markets=len(rows),summary=stats,n=len(pnl),wins=stats['win'],
+       lock=lock,liquid=round(cash,6),base=round(shadow,6),closed_net=round(sum(pnl),6),
+       ex_best=round(sum(pnl)-max([0]+pnl),6),first_ex_best=round(sum(first)-max([0]+first),6),
+       first_wins=sum(v>0 for v in first),prefix=prefix)
 
 def review(root,p):
     rows=records(root,p)
-    saved=[row for row in rows if row[7]!=None]
-    high,low=p['fees']
-    base,old=p['base_amount'],p['legacy_amount']
-    out=dict(rows=len(rows),first=rows[0][0],last=rows[-1][0],saved_count=len(saved),live_orders_enabled=False,actual_fills=0,verified_canary_fills=0)
-    out['saved']={tag:run(saved,p,'saved',fee,amt,True,allow) for tag,fee,amt,allow in [
-        ('original_cost',high,base,True),('reduced_cost',low,base,True),('without_retry',high,base,False),
-        ('legacy_floor',high,old,True),('shares_only',high,0,True)]}
-    for key,g in [('all',rows),('late',rows[int(len(rows)*p['cut']):])]:
-        block={}
-        for mode in ['low','support','baseline']:
-            block[mode]={tag:run(g,p,mode,r,base) for tag,r in [('original_cost',high),('reduced_cost',low)]}
-        block['low']['amount_only']=run(g,p,'low',high,base,False)
-        block['pair']={tag:pair(g,p,r,a,s,d) for tag,r,a,s,d in [
-            ('original_cost',high,base,p['slip'],p['depth']),('reduced_cost',low,base,p['slip'],p['depth']),
-            ('legacy_floor',high,old,p['slip'],p['depth']),('ideal',0,0,0,1)]}
-        out[key]=block
-    return out
+    blocks={'full':rows,'late':rows[int(len(rows)*p['cut']):]}
+    k=p['partitions']
+    for i in range(k):
+        blocks[str(i+1)]=rows[i*len(rows)//k:(i+1)*len(rows)//k]
+    out={}
+    for key,group in blocks.items():
+        out[key]={'held':account(group,p,False,0),'precommitted':account(group,p,True,0),
+                  'adverse':account(group,{**p,'slip':p['slip']+p['stress_tick']},False,0)}
+    counts={}
+    for method in ('held','precommitted','adverse'):
+        samples=[out[str(i+1)][method] for i in range(k)]
+        complete=[z for z in samples if z['n']>=p['n']]
+        gains=[z for z in complete if z['prefix'][-1]['after']>p['cash']]
+        counts[method]=dict(segments=k,completed=len(complete),positive=len(gains),
+             robust=sum(z['first_ex_best']>0 for z in gains),unlocked=sum(z['lock']==None for z in gains))
+    return dict(rows=len(rows),counts=counts,blocks=out,actual_fills=0,live_orders_enabled=False)

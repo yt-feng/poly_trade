@@ -31,7 +31,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RECIPIENT: ${{ vars.QUALITY_FIRST_RECIPIENT_ID }}
           SCOPE: ${{ secrets.SCOPED_RESEARCH_DATA_CAPABILITY_B64 }}
-          PLAN: ${{ secrets.REVIEW_PLAN_1226_02 }}
+          PLAN: ${{ secrets.REVIEW_PLAN_1226_05 }}
         run: PYTHONPATH=tools python tools/snapshot_review/run_review.py
       - name: Retain only the sealed delivery
         uses: actions/upload-artifact@v4
