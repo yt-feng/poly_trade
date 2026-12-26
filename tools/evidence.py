@@ -29,7 +29,7 @@ class Account(h.Account):
 
 def summarize(pair,off):
     live,halt=pair
-    z=h.pairout(pair,off,False)
+    z=h.pairout(pair,off,False,live.p)
     limit=48 if off else 72
     done=[t for t in live.pref if t['hours']<=limit]
     def parts(seq):
