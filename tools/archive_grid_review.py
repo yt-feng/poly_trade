@@ -35,17 +35,7 @@ def run(stage):
     recipient=vault.load_json_bytes(vault.read_bounded('research_vault/recipient.json',4096),4096)
     vault.validate_recipient(recipient,rid)
     assert rid==cfg['recipient']
-    def bind(tag):return (digest+'/'+tag).encode()
-    if stage=='run':
-        tag=p['order'][int(os.environ['PARTITION'])]
-        try:
-            panel=c.extract(root,tag,cfg['source'],p)
-            sealed=pack(key,bind(tag),panel)
-            assert unpack(key,bind(tag),sealed)['tag']==tag
-            Path('handoff').mkdir(mode=0o700)
-            vault.write_new(Path('handoff/panel.bin'),sealed)
-        finally:shutil.rmtree(root,ignore_errors=True)
-        return
+    def bind(tag):return (p['panel_digest']+'/'+tag).encode()
     assert stage=='combine'
     panels={}
     for i,tag in enumerate(p['order']):

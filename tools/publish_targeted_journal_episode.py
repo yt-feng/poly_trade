@@ -47,6 +47,24 @@ def blob_sha(data: bytes) -> str:
     return hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest()
 
 
+def verified_bytes(item: dict) -> bytes:
+    size = item.get('size')
+    sha = item.get('sha')
+    if not isinstance(size, int) or not 0 < size <= 4 * 1024 * 1024:
+        raise ApiFailure('invalid_record_size')
+    if not isinstance(sha, str) or len(sha) != 40 or not all(c in '0123456789abcdef' for c in sha):
+        raise ApiFailure('invalid_record_id')
+    blob = item
+    if item.get('encoding') == 'none':
+        blob = api('GET', f'repos/{REPOSITORY}/git/blobs/{sha}')
+    if blob.get('encoding') != 'base64' or blob.get('sha') != sha or blob.get('size') != size:
+        raise ApiFailure('blob_metadata_mismatch')
+    data = base64.b64decode(''.join(blob['content'].split()), validate=True)
+    if len(data) != size or blob_sha(data) != sha:
+        raise ApiFailure('invalid_record_content')
+    return data
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('--source', required=True)
@@ -75,7 +93,7 @@ def main() -> None:
             raise ApiFailure('partial_episode_exists')
         # Existing paths are accepted only if their blob content matches.
         for path, item in existing.items():
-            raw = base64.b64decode(''.join((item.get('content') or '').split()))
+            raw = verified_bytes(item)
             local = read_regular(source / Path(path).name, 4 * 1024 * 1024)
             if raw != local:
                 raise ApiFailure('existing_episode_conflict')
@@ -103,7 +121,7 @@ def main() -> None:
         raise ApiFailure('ref_ack_mismatch')
     for path in paths:
         item = api('GET', f'repos/{REPOSITORY}/contents/{path}?ref={BRANCH}')
-        raw = base64.b64decode(''.join((item.get('content') or '').split()))
+        raw = verified_bytes(item)
         local = read_regular(source / Path(path).name, 4 * 1024 * 1024)
         if raw != local:
             raise ApiFailure('post_write_readback_mismatch')

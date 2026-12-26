@@ -55,6 +55,13 @@ class Track(e.Ledger):
                 continue
             if 'ceiling' in v and t>self.release:
                 self.p['scale']=min(v['scale'],v['ceiling']/self.cash) if self.cash>0 else 0
+            if v.get('cross') and self.lag in arr:
+                z=list(arr[self.lag])
+                ask,_=e.offer(z,s)
+                if ask<=cap+e.eps and ask+p['slip']>cap+e.eps:
+                    if s=='up':z[3]=round(cap-p['slip'],6)
+                    else:z[2]=round(1-cap+p['slip'],6)
+                    frame=(t,b,f,{self.lag:tuple(z)})
             alternative=False
             if v.get('boundary') and w>=p['threshold'] and w-unit+e.eps>=p['edge']:
                 if self.lag in arr and e.offer(arr[self.lag],s)[0]<=cap+e.eps:

@@ -102,6 +102,7 @@ class Portfolio(checks.Track):
         _,side,s,cap,vol,_=orig
         plan=self.v;bit=plan.get('adjust')
         # The key contains only pre-decision information, never fill status.
+        if plan.get('late_only') and self.end_us-t>30*U:return orig
         if bit and (not plan.get('high') or cap>=.90):
             k=group(cap,(self.end_us-t)//U)
             prob,n=self.history.get(bit,k,s)
@@ -166,7 +167,7 @@ def concise(d):
     return out
 
 def evaluate(panels,p):
-    stats=defaultdict(Counter);reasons=defaultdict(Counter)
+    stats=defaultdict(Counter);reasons=defaultdict(Counter);pairing=defaultdict(lambda:defaultdict(Counter))
     prof=p['profiles']
     hist=History(p['prior']);byperiod={};coverage={};training={};last=-1
     for tag in sorted(panels,key=lambda k:panels[k]['rows'][0][0]):
@@ -217,13 +218,42 @@ def evaluate(panels,p):
                     for scope in scopes:
                         for label in flags if scope in ('all','earlier','validation') else [x for x in flags if x in ('total','fill','missed','top','top_fill','rich_fill','other_fill')]:
                             measured(stats[(scope,label)],y,s,cap,mid,adj,fit,px,p2,n)
+                    if cap>=.90 and qty*p['depth']+e.eps>=p['min_qty'] and 1 in choice[3]:
+                        ask,vol=e.offer(choice[3][1],side)
+                        if vol*p['depth']+e.eps>=p['min_qty']:
+                            reduced=cap
+                            while reduced>.01 and e.cost(reduced,1,p['fee'])+p['edge']>adj+e.eps:
+                                reduced=round(reduced-.01,6)
+                            def simulated(limit,cross):
+                                paid=round(ask+p['slip'],6)
+                                if limit*p['min_qty']+e.eps<p['amount']:return None
+                                if (ask if cross else paid)>limit+e.eps:return None
+                                return min(limit,paid)
+                            for mode,cross in [('strict',False),('cross',True)]:
+                                base=simulated(cap,cross);low=simulated(reduced,cross)
+                                assert low is None or base is not None
+                                if not cross:assert base==px
+                                if base is None:continue
+                                for scope in ['all',groupname]:
+                                    tally=pairing[scope][mode]
+                                    before=5*y-e.cost(base,5,.05)
+                                    if low is None:
+                                        tally['excluded']+=1;tally['excluded_wins']+=y
+                                        tally['excluded_net']+=before
+                                    else:
+                                        new=5*y-e.cost(low,5,.05)
+                                        tally['common']+=1;tally['common_net']+=before
+                                        tally['improved']+=int(new>before+e.eps)
+                                        tally['saved']+=new-before
+                                        assert new+e.eps>=before
+                                        if not cross:assert low==base
                     if groupname=='earlier':hist.add(r,key,y-s,px is not None)
             last=en
         byperiod[tag]={name:{str(h):summarize(accounts[name,h],h,name in p['detail']) for h in p['offsets']} for name in prof}
     result=defaultdict(dict)
     for (scope,b),v in stats.items():result[scope][b]=concise(v)
     assert len({q['n'] for t,q in training.items() if q['start']>=p['validation_at']*U})==1
-    return dict(blocks=byperiod,calibration=result,reasons=reasons,coverage=coverage,training=training,matched_prefix=True,chronology=True)
+    return dict(paired=pairing,blocks=byperiod,calibration=result,reasons=reasons,coverage=coverage,training=training,matched_prefix=True,chronology=True)
 
 def verify(p):
     assert timing.verify()
@@ -250,4 +280,12 @@ def verify(p):
     c.history=h;c.end_us=end;c.prev={}
     assert c.propose([fr])[:5]==c.propose([changed])[:5]
     assert c.propose([fr])[3]<.96
+    zz=[t+U,t+U,.94,.95,100.,100.]
+    same=(t,b,(.985,.88),{1:zz})
+    for name in ['tick','cross_tick','late']:
+        aa=Portfolio(p,p['profiles'][name],start)
+        aa.visit((start,end,'up',end+900*U),[same],h,{t:('up',.96)},{t:{}})
+        if name=='tick':assert not aa.pref
+        elif name=='late':assert aa.pref[0]['cap']==.96
+        else:assert aa.pref[0]['price']==aa.pref[0]['cap']==.95
     return True
