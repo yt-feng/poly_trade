@@ -1,0 +1,51 @@
+name: bounded-snapshot-review
+on:
+  push:
+    branches: [codex/evidence-review-1226]
+    paths: [.github/workflows/bounded-snapshot-review.yml, tools/snapshot_review/**]
+permissions:
+  contents: read
+concurrency:
+  group: bounded-snapshot-review-1226
+  cancel-in-progress: false
+jobs:
+  review:
+    if: github.repository == 'yt-feng/poly_trade' && github.actor == 'yt-feng' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Check offline invariants
+        run: |
+          python -m pip install -q -r requirements-vault.txt
+          python tools/snapshot_review/verify_snapshot.py
+      - name: Verify saved tables and seal review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECIPIENT: ${{ vars.QUALITY_FIRST_RECIPIENT_ID }}
+          SCOPE: ${{ secrets.SCOPED_RESEARCH_DATA_CAPABILITY_B64 }}
+          PLAN: ${{ secrets.REVIEW_PLAN_1226_01 }}
+        run: PYTHONPATH=tools python tools/snapshot_review/run_review.py
+      - name: Retain only the sealed delivery
+        uses: actions/upload-artifact@v4
+        with:
+          name: sealed-review
+          path: sealed-delivery/
+          retention-days: 3
+          if-no-files-found: error
+      - name: Verify sealed journal delivery
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECIPIENT: ${{ vars.QUALITY_FIRST_RECIPIENT_ID }}
+        run: |
+          python tools/publish_targeted_journal_episode.py --source sealed-delivery \
+            --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --recipient-id "$RECIPIENT" --cell-id bounded-review \
+            --receipt "$RUNNER_TEMP/delivery.json" > "$RUNNER_TEMP/status.txt" 2>&1
