@@ -50,7 +50,7 @@ def blob_sha(data: bytes) -> str:
 def verified_bytes(item: dict) -> bytes:
     size = item.get('size')
     sha = item.get('sha')
-    if not isinstance(size, int) or not 0 < size <= 4 * 1024 * 1024:
+    if not isinstance(size, int) or not 0 < size <= 6 * 1024 * 1024:
         raise ApiFailure('invalid_record_size')
     if not isinstance(sha, str) or len(sha) != 40 or not all(c in '0123456789abcdef' for c in sha):
         raise ApiFailure('invalid_record_id')
@@ -94,7 +94,7 @@ def main() -> None:
         # Existing paths are accepted only if their blob content matches.
         for path, item in existing.items():
             raw = verified_bytes(item)
-            local = read_regular(source / Path(path).name, 4 * 1024 * 1024)
+            local = read_regular(source / Path(path).name, 6 * 1024 * 1024)
             if raw != local:
                 raise ApiFailure('existing_episode_conflict')
         receipt = {'format': 'targeted-sealed-journal-publication-v1', 'status': 'verified_remote', 'remote_branch': BRANCH, 'remote_episode_id': episode, 'remote_commit': None, 'plaintext_published': False, 'sealed_parts': 1, 'validation_scope': 'exact_episode_paths_and_recipient'}
@@ -105,7 +105,7 @@ def main() -> None:
     parent = ref['object']['sha']
     commit = api('GET', f'repos/{REPOSITORY}/git/commits/{parent}')
     root_tree = commit['tree']['sha']
-    part = read_regular(source / 'part-0000.vault', 4 * 1024 * 1024)
+    part = read_regular(source / 'part-0000.vault', 6 * 1024 * 1024)
     status = read_regular(source / 'status.json', 4096)
     files = {'part-0000.vault': part, 'status.json': status}
     entries = []
@@ -122,7 +122,7 @@ def main() -> None:
     for path in paths:
         item = api('GET', f'repos/{REPOSITORY}/contents/{path}?ref={BRANCH}')
         raw = verified_bytes(item)
-        local = read_regular(source / Path(path).name, 4 * 1024 * 1024)
+        local = read_regular(source / Path(path).name, 6 * 1024 * 1024)
         if raw != local:
             raise ApiFailure('post_write_readback_mismatch')
     receipt = {'format': 'targeted-sealed-journal-publication-v1', 'status': 'verified_remote', 'remote_branch': BRANCH, 'remote_commit': new_commit['sha'], 'remote_episode_id': episode, 'plaintext_published': False, 'sealed_parts': 1, 'validation_scope': 'exact_episode_paths_and_recipient'}
