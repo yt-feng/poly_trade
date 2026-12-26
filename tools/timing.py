@@ -30,6 +30,11 @@ def direct(a,en,last):
     if None in seq:return None
     return math.fsum(seq)/60
 
+def mass(h,span):
+    # Each innovation can affect at most span prices of the final average.
+    r=min(h,span)
+    return r*(r+1)*(2*r+1)/6+max(h-span,0)*span**2
+
 def nowcast(spots,means,st,en,t,p):
     m=e.obs(means,t,t,p)
     a=e.obs(spots,t,t,p)
@@ -43,7 +48,7 @@ def nowcast(spots,means,st,en,t,p):
         past=[e.asof(a,at,when-j*U,p['max_gap']) for j in range(p['lookback']+1)]
         if None in past:return
         vol=max(p['min_vol'],math.sqrt(sum((v-w)**2 for v,w in zip(past,past[1:]))/p['lookback']))
-        sigma=vol*math.sqrt(h*(h+1)*(2*h+1)/6)/p['span']+p['noise']
+        sigma=vol*math.sqrt(mass(h,p['span']))/p['span']+p['noise']
         z=(pred-bar)/sigma
         spot=norm((last-bar)/(vol*math.sqrt(h)+p['noise']))
         res[name]=(norm(z),spot)
@@ -64,9 +69,9 @@ def views(item,p):
     st,en,w,rec,book,spots,feeds=item
     q={**p,'step':1}
     row=(st,en,w,rec,book,spots,feeds['rolling'])
-    old=e.frames(row,q)
+    old=[]
     grid=(*row[:-1],feeds['grid'])
-    base=e.frames(grid,q)
+    base=[]
     res={'legacy':old,'grid':base}
     for name in ['drop','clock','exact','direct','heavy','wide','wideheavy','wideclock']:res[name]=[]
     times=[b[0] for b in book]
@@ -99,6 +104,14 @@ def verify():
     m=averages(raw,90,435)
     p=dict(max_age=3,lookback=120,max_gap=3,min_vol=1,noise=2,span=60)
     def entries(d):return sorted((r,t*U,v) for t,(r,v) in d.items())
+    for h in (0,1,55,59,60,61,75,90,117,120,123):
+        assert mass(h,60)==sum(min(i,60)**2 for i in range(1,h+1))
+    for sec in (121,120,90,75,65,60,56):
+        now=400-sec
+        f=nowcast(entries(raw),entries(m),100*U,400*U,now*U,p)
+        trimmed={k:v for k,v in raw.items() if v[0]<=now*U}
+        assert 'direct' in f
+        assert f==nowcast(entries(trimmed),entries(averages(trimmed,90,435)),100*U,400*U,now*U,p)
     for sec in (55,44,30,15,5):
         end=400;now=end-sec;anchor=now-2
         a={s*U:v for s,(r,v) in raw.items() if r<=now*U}

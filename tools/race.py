@@ -222,7 +222,7 @@ def _project(rows, st):
         return []
     ordered = [r[0] for r in rows]
     pick = set()
-    for sec in range(245, 296):
+    for sec in range(179, 296):
         t = (st+sec)*U
         i = bisect_right(ordered, t)-1
         if i >= 0:
@@ -351,7 +351,7 @@ def _read_pm(root, meta, begin, stop, files, shared, ids, breaks):
                                 levels[px] = sz
                             else:
                                 levels.pop(px, None)
-                            if st == slot and r >= slot_end-70*U:
+                            if st == slot and r >= slot_end-135*U:
                                 frame = change
                         if frame is None:
                             continue
@@ -377,14 +377,14 @@ def _read_pm(root, meta, begin, stop, files, shared, ids, breaks):
                         bids, asks = _levels(msg.get('bids')), _levels(msg.get('asks'))
                         states[st] = bids, asks
                         snapshots.add(st)
-                        if st != slot or r < slot_end-70*U:
+                        if st != slot or r < slot_end-135*U:
                             continue
                         bp, ap = max(bids, default=0), min(asks, default=0)
                         bid, ask, bq, aq = bp/U, ap/U, bids.get(bp, 0.), asks.get(ap, 0.)
                         stats['snapshot_rows'] += 1
                     elif kind == 'last_trade_price' and msg.get('side') == 'BUY':
                         token = ids.get(msg.get('asset_id'))
-                        if not token or token[0] != slot or r < slot_end-70*U:
+                        if not token or token[0] != slot or r < slot_end-135*U:
                             continue
                         if msg.get('market', '').lower() != token[2]:
                             stats['trade_condition_mismatch'] += 1
@@ -414,14 +414,14 @@ def _read_pm(root, meta, begin, stop, files, shared, ids, breaks):
         stats['projected_slots'] += int(bool(available))
         times = [row[0] for row in available]
         covered = 0
-        for at in range((st+245)*U,(st+286)*U,U):
+        for at in range((st+180)*U,(st+286)*U,U):
             k = bisect_right(times,at)-1
             if k < 0:
                 continue
             r,x,bid,ask,bq,aq = available[k]
             covered += int(at-U <= x <= r and 0 < bid < ask < 1 and min(bq,aq)>0)
         stats['decision_seconds_quoted'] += covered
-        stats['slots_all_quotes'] += int(covered==41)
+        stats['slots_all_quotes'] += int(covered==106)
         stats['slots_any_quotes'] += int(covered>0)
     return books, dict(prints), dict(counts)
 

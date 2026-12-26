@@ -131,7 +131,7 @@ def tick_records(db,files,market,stats):
         snapshots=resets[st]
         # Each search is strictly bounded by the corresponding exchange and receive clocks.
         slots=set()
-        for sec in range(245,296):
+        for sec in range(179,296):
             t=st*1000+sec*1000
             i=int(np.searchsorted(r,t,'right'))-1
             if i>=0:slots.add(i)
@@ -142,7 +142,7 @@ def tick_records(db,files,market,stats):
                         slots.add(j);break
                     j+=1
         for tr,num,tx,bd,ad in snapshots:
-            if st*1000+230000<=tr<(st+300)*1000:
+            if st*1000+165000<=tr<(st+300)*1000:
                 bb=max(bd,default=0);aa=min(ad,default=0)
                 books[st].append(((tr,num),(tr*1000,tx*1000,bb/1e6,aa/1e6,bd.get(bb,0.),ad.get(aa,0.))))
         # Lookup of signed price and order-in-feed recovers the last size
@@ -190,7 +190,7 @@ def tick_records(db,files,market,stats):
     for st in sorted(buckets):finish(st,buckets[st])
     td="""select receivedTimestampMs,exchangeTimestampMs,lower(conditionId),lower(outcome),
           tradePrice,tradeSize from read_parquet(?) where eventType='last_trade_price' and upper(tradeSide)='BUY'
-          and receivedTimestampMs%300000>=230000 and exchangeTimestampMs<=receivedTimestampMs"""
+          and receivedTimestampMs%300000>=165000 and exchangeTimestampMs<=receivedTimestampMs"""
     for r,x,c,s,px,vol in db.execute(td,[files['polymarket']]).fetchall():
         st=int(r)//300000*300
         if st not in market or c!=market[st][0] or not px or not vol:continue

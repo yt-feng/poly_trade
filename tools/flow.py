@@ -38,20 +38,7 @@ def avoid(flag,f):
 class Ledger(c.Portfolio):
     def propose(self,frames):
         pick=super().propose(frames)
-        if not pick:return None
-        if self.v.get('clock'):
-            now,_,score,cap,_,_=pick
-            first=self.end_us-now==self.p['first']*U
-            high=cap>=self.p['rich']-e.eps
-            mode=self.v['clock']
-            veto=(mode=='early' and not first or mode=='high_only' and not (first and high) or
-                  mode=='late' and first or mode=='first_high' and high and not first or
-                  mode=='exclude_first_high' and high and first or mode=='omit_rich' and high)
-            if self.v.get('boost') and not first and score<self.p['original']:veto=True
-            if veto:
-                self.declined=True
-                return None
-        if not self.v.get('test'):return pick
+        if not pick or not self.v.get('test'):return pick
         t,side,s,cap,_,_=pick
         if not self.v.get('allprice') and cap<self.p['rich']-e.eps and side not in self.stay:return pick
         if side in self.stay or avoid(self.v['test'],self.feature[t]):
@@ -170,7 +157,6 @@ def evaluate(panels,p):
                 groups=['total','rich' if high else 'lower']
                 if high:
                     f=feat[t]
-                    groups+=['boundary' if en-t==p['first']*U else 'away']
                     if f[1] is None:groups+=['no_prior']
                     else:groups+=['paired','repeat' if same[t] else 'refreshed']
                     for flag in p['tests']:
@@ -212,10 +198,4 @@ def verify(p):
         v=a.propose([frames[-1]]);q=a.propose([altered[1]])
         if key=='joint':assert v is None and q is None
         else:assert v[:5]==q[:5]
-    for mode,case in [('first_high',(True,False)),('away',(False,True)),('early',(True,False))]:
-        for second,allowed in enumerate(case):
-            entry=Ledger(p,p['profiles'][mode],t-245*U)
-            entry.end_us=t+(p['first']-second)*U
-            entry.declined=False
-            assert bool(entry.propose([frames[1]]))==allowed
     return True
