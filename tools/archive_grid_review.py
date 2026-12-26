@@ -22,7 +22,7 @@ def run(stage):
     assert cfg['source']['daily']['dataset']=='Fahri-5/updown-5m-polymarket-raw'
     assert cfg['source']['race']['dataset']=='Tr4m0ryp/polymarket-btc-feedrace'
     root=Path(os.environ['RUNNER_TEMP'])/'public-input'
-    import engine,calibration as c
+    import engine,horizon as c
     p=cfg['parameters']['base']
     assert hashlib.sha256(Path(engine.__file__).read_bytes()).hexdigest()==cfg['parameters']['sha']
     digest=hashlib.sha256(raw).hexdigest()
@@ -35,17 +35,7 @@ def run(stage):
     recipient=vault.load_json_bytes(vault.read_bounded('research_vault/recipient.json',4096),4096)
     vault.validate_recipient(recipient,rid)
     assert rid==cfg['recipient']
-    def bind(tag):return (digest+'/'+tag).encode()
-    if stage=='run':
-        tag=p['order'][int(os.environ['PARTITION'])]
-        try:
-            panel=c.extract(root,tag,cfg['source'],p)
-            sealed=pack(key,bind(tag),panel)
-            assert unpack(key,bind(tag),sealed)['tag']==tag
-            Path('handoff').mkdir(mode=0o700)
-            vault.write_new(Path('handoff/panel.bin'),sealed)
-        finally:shutil.rmtree(root,ignore_errors=True)
-        return
+    def bind(tag):return (p['panel_digest']+'/'+tag).encode()
     assert stage=='combine'
     panels={}
     for i,tag in enumerate(p['order']):
@@ -54,10 +44,9 @@ def run(stage):
         d=unpack(key,bind(tag),buf)
         assert tag==d['tag']
         panels[tag]=d
-    import onset
-    result=onset.describe(panels,p)
+    result=c.evaluate(panels,p)
     doc=dict(checks=pre,version=1,source=cfg['source'],run=os.environ['GITHUB_RUN_ID'],commit=cfg['commit'],config=digest,
-      result={'onset':result},live_orders_enabled=False,actual_fills=0,verified_canary_fills=0)
+      result={'horizon':result},live_orders_enabled=False,actual_fills=0,verified_canary_fills=0)
     out=Path('sealed-delivery')
     out.mkdir(mode=0o700)
     vault.write_new(out/'part-0000.vault',vault.seal(vault.canonical(doc),recipient,rid))

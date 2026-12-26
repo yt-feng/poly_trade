@@ -6,48 +6,16 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: public-replay-1227-12
+  group: public-replay-1227-13
   cancel-in-progress: false
 jobs:
-  offline:
-    if: github.repository == 'yt-feng/poly_trade' && github.actor == 'yt-feng' && github.run_attempt == 1
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      max-parallel: 5
-      matrix:
-        partition: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
-    env:
-      PARTITION: ${{ matrix.partition }}
-    timeout-minutes: 80
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - name: Install standard archive reader
-        run: python -m pip install -q -r requirements-vault.txt duckdb==1.4.3 numpy==2.2.6 pyarrow==19.0.1 orjson==3.10.18 isal
-      - name: Confirm archive and check invariants
-        env:
-          PLAN: ${{ secrets.REVIEW_PLAN_1227_12 }}
-        run: python tools/archive_grid_review.py prepare
-      - name: Reconcile historical clocks and seal
-        env:
-          PLAN: ${{ secrets.REVIEW_PLAN_1227_12 }}
-          RECIPIENT: ${{ vars.QUALITY_FIRST_RECIPIENT_ID }}
-        run: python tools/archive_grid_review.py run
-      - uses: actions/upload-artifact@v4
-        with:
-          name: offline-panel-${{ matrix.partition }}
-          path: handoff/
-          retention-days: 3
-          if-no-files-found: error
   combine:
-    needs: offline
+    if: github.repository == 'yt-feng/poly_trade' && github.actor == 'yt-feng' && github.run_attempt == 1
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 17
     steps:
       - uses: actions/checkout@v4
         with:
@@ -58,11 +26,13 @@ jobs:
       - run: python -m pip install -q -r requirements-vault.txt duckdb==1.4.3
       - uses: actions/download-artifact@v4
         with:
+          github-token: ${{ github.token }}
+          run-id: 51991788002
           pattern: offline-panel-*
           path: handoff/
       - name: Verify clocks and seal results
         env:
-          PLAN: ${{ secrets.REVIEW_PLAN_1227_12 }}
+          PLAN: ${{ secrets.REVIEW_PLAN_1227_13 }}
           RECIPIENT: ${{ vars.QUALITY_FIRST_RECIPIENT_ID }}
         run: python tools/archive_grid_review.py combine
       - uses: actions/upload-artifact@v4
