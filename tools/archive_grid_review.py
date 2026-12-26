@@ -10,7 +10,7 @@ def prepare(root):
     assert cfg['repository']==os.environ['GITHUB_REPOSITORY'] and cfg['commit']==os.environ['GITHUB_SHA']
     for name,entry in cfg['source'].items():
         for m in (entry if isinstance(entry,list) else [entry]):
-            assert m['dataset'] in ('mileswangs/polymarket-btc-updown-5m-orderbook-tick-data','millibook/polymarket-btc-5m-l2-3d','Ligengxin96/polymarket-predict-fun-tick-data')
+            assert m['dataset'] in ('Fahri-5/updown-5m-polymarket-raw','mileswangs/polymarket-btc-updown-5m-orderbook-tick-data','millibook/polymarket-btc-5m-l2-3d','Ligengxin96/polymarket-predict-fun-tick-data')
             url='https://huggingface.co/datasets/'+m['dataset']+'/resolve/'+m['revision']+'/'
             for i,item in enumerate(m['files']):
                 target=root/name/item['path']
