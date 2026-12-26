@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: public-replay-1227-2
+  group: public-replay-1227-3
   cancel-in-progress: false
 jobs:
   offline:
@@ -14,9 +14,9 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 1
       matrix:
-        partition: [0, 1, 2]
+        partition: [0]
     env:
       PARTITION: ${{ matrix.partition }}
     timeout-minutes: 80
@@ -31,11 +31,11 @@ jobs:
         run: python -m pip install -q -r requirements-vault.txt duckdb==1.4.3 numpy==2.2.6 pyarrow==19.0.1 orjson==3.10.18 isal
       - name: Confirm archive and check invariants
         env:
-          PLAN: ${{ secrets.REVIEW_PLAN_1227_2 }}
+          PLAN: ${{ secrets.REVIEW_PLAN_1227_3 }}
         run: python tools/archive_grid_review.py prepare
       - name: Reconcile historical clocks and seal
         env:
-          PLAN: ${{ secrets.REVIEW_PLAN_1227_2 }}
+          PLAN: ${{ secrets.REVIEW_PLAN_1227_3 }}
           RECIPIENT: ${{ vars.QUALITY_FIRST_RECIPIENT_ID }}
         run: python tools/archive_grid_review.py run
       - uses: actions/upload-artifact@v4
@@ -68,7 +68,7 @@ jobs:
           RECIPIENT: ${{ vars.QUALITY_FIRST_RECIPIENT_ID }}
         run: |
           set -eu
-          for i in 0 1 2; do
+          for i in 0; do
             retry=0
             until python tools/publish_targeted_journal_episode.py --source "sealed-delivery/archive-envelope-$i" \
               --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \

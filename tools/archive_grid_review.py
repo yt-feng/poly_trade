@@ -9,7 +9,7 @@ def prepare(root):
     cfg=vault.load_json_bytes(os.environ.pop('PLAN').strip().encode(),40000)
     assert cfg['repository']==os.environ['GITHUB_REPOSITORY'] and cfg['commit']==os.environ['GITHUB_SHA']
     assert cfg['source']['labels']['dataset']=='RabbitGo777/polymarket-updown-10s'
-    assert cfg['source']['daily']['dataset']=='Fahri-5/updown-5m-polymarket-raw'
+    assert cfg['source']['race']['dataset']=='Tr4m0ryp/polymarket-btc-feedrace'
 
 def process(path):
     rid=os.environ['RECIPIENT']

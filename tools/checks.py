@@ -110,7 +110,7 @@ class Track(e.Ledger):
         return s
 
 def replay(root,source,p,stats):
-    import milli
+    import milli, race
     trades={};obs={};runs={}
     validity=[];raw_stats=Counter()
     begin=milli.epoch(p['days'][0])*U
@@ -122,7 +122,7 @@ def replay(root,source,p,stats):
             group=runs[name][offset]={}
             for k,v in p['profiles'].items():
                 group[k]=(Track(p,v,start),Track(p,v,start,True))
-    for i,item in enumerate(milli.days(root,source,p,trades,stats)):
+    for i,item in enumerate(race.days(root,source,p,trades,stats)):
         st,en,w,rec,book,spots,feeds=item
         assert st==begin+i*300*U and en==st+300*U
         common={}
