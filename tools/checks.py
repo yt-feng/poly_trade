@@ -96,6 +96,9 @@ class Variant(e.Ledger):
             if tag not in codes:codes[tag]=chr(65+len(codes))
         z.update(trace=''.join(codes[tag] for tag in self.tags),windows=len(self.tags),
                  market_counts=dict(Counter(self.tags)),events=self.events,
+                 released_in_period=sum(t['release_us']<=self.at+len(self.tags)*300*U for t in self.pref),
+                 first_supported=sum(t.get('volume',0)+e.eps>=t['q'] for t in first),
+                 last_release=self.pref[-1]['release_us'] if self.pref else None,
                  first_cash=first[-1]['after'] if full else None,
                  first_hours=first[-1]['hours'] if full else None,
                  success=full and first[-1]['after']>p['cash'],
@@ -150,7 +153,7 @@ def walk(data,p,trades,dual=False):
     codes={}
     out={}
     for name,g in sets.items():
-        out[name]={k:t.emit(codes,trades,name in ('day1','day2','day3','start0') and
+        out[name]={k:t.emit(codes,trades,name in ('start0','start24','start48','start72','start96','start120','start144','day8') and
                        (k in ('primary','retry','combo','two_books','tail','bounded') or len(t.pnl)>=p['n'])) for k,t in g.items()}
     return dict(audit=audit,codes=codes,blocks=out)
 
@@ -164,19 +167,11 @@ def run(root,config):
         folder=root/name
         if name=='dec21':
             import milli
-            try:trades=milli.index_prints(folder)
-            except Exception as ex:
-                result['print_error']=type(ex).__name__
-                trades=None
             for tag,fn in [('events',milli.days),('bars',milli.bars)]:
-                try:out=walk(fn(folder,p),p,trades,True)
-                except Exception as exc:
-                    import traceback
-                    out=dict(error=type(exc).__name__,locations=[(Path(t.filename).name,t.lineno) for t in traceback.extract_tb(exc.__traceback__)])
-                    if type(exc).__module__ in ('_duckdb','duckdb'):out.update(sql=str(exc).splitlines()[0][:200])
+                out=walk(fn(folder,p),p,None,True)
                 result[tag]=out
         else:
-            if name=='oct01':import extract as lib
+            if name in ('oct01','earlier'):import extract as lib
             else:import adapter as lib
             try:
                 result[name]=walk(lib.days(folder,p),p,lib.trade_index(folder,p) if hasattr(lib,'trade_index') else None)
