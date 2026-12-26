@@ -60,7 +60,7 @@ def evaluate(a,accounts,d,p):
             x,y=d[ref][str(o)],d[key][str(o)]
             row.update(a.link(base,acc,[x,y]))
             left,right=(a.settled(q,48)[:10] for q in (base,acc))
-            if v.get('quote_rule') in ('book','spot','weak','cautious','post','both'):
+            if v.get('guard') or v.get('quote_rule') in ('book','spot','weak','cautious','post','both'):
                 n=x['l1'] or len(left)
                 assert len(right)>=n
                 assert [a.trade(t) for t in left[:n]]==[a.trade(t) for t in right[:n]]
@@ -140,6 +140,13 @@ def finish(g,p):
                         q[mark+'above']+=int(rec['h48'][1]>10)
                         q[mark+'balance']+=rec['h48'][1]
                         q[mark+'low']+=int(rec['free']<5)
+                    if l['l2'] and not r['l2']:
+                        q['averted']+=1
+                        q['averted_ok']+=int(r['ok'])
+                        q['averted_incomplete']+=int(r['n']<10)
+                    q['new_second']+=int(not l['l2'] and bool(r['l2']))
+                    q['first_loss']+=int(l['l1']>0)
+                    q['same_start']+=int(l['l1']==r['l1'])
                     q['faster']+=int(r['n']==l['n']==10 and r['hours']<l['hours'])
                     q['slower']+=int(r['n']==l['n']==10 and r['hours']>l['hours'])
                     q['added']+=int(r['ok'] and not l['ok'])
@@ -150,6 +157,9 @@ def finish(g,p):
                     q['ten_lost']+=int(r['n']<10 and l['n']==10)
         assert q['new_pass']-q['old_pass']==q['added']-q['lost']
         assert q['new_ten']-q['old_ten']==q['ten_new']-q['ten_lost']
+        assert q['old_multi']-q['new_multi']==q['averted']-q['new_second']
+        assert q['averted']==q['averted_ok']+q['averted_incomplete']
+        if base=='clip':assert q['same_start']==q['n']
         for prefix in ('old_','new_'):
             q[prefix+'hours']=q[prefix+'time']/q[prefix+'ten'] if q[prefix+'ten'] else 0
             for label in ('cash','balance'):q[prefix+label]/=q['n']
@@ -157,9 +167,15 @@ def finish(g,p):
     g['conditions']={}
     for base,k in p['contrast_keys']:
         z={'total':totals(base,k,g['blocks'])}
-        z.update({t:totals(base,k,[t]) for t in g['blocks']})
+        dates=list(g['blocks'])
+        assert len(dates)==10
+        z.update({t:totals(base,k,[t]) for t in dates})
+        z['without']=totals(base,k,[d for d in dates if d!=p['exclude']])
+        z['recent']=totals(base,k,dates[7:])
+        z['sensitivity']=[totals(base,k,[d for d in dates if d!=t]) for t in dates]
         g['conditions'][base+'-'+k]=z
-    return g
+    import signals
+    return signals.aggregate(g,p)
 
 def verify(p,r,a):
     st=10**15;en=st+300*U;t=en-120*U
@@ -207,7 +223,8 @@ def verify(p,r,a):
                 expected=(top or bool(before)) if name=='either' else (top and bool(before))
                 assert abs(adjusted(v,'up',cap,.93,feat,before,{},.05,.02)-(cap-.01*int(expected)))<e.eps
     import sizing
-    assert sizing.verify()
+    import signals
+    assert sizing.verify() and signals.verify(p)
     v={**p['runs']['cool1'],'sizing':True,'clip':True,'charge_pad':1.}
     for down in (False,True):
         assert not play(v,[fr(t,.91,.89,down)],.81,down).pref

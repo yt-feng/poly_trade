@@ -49,6 +49,12 @@ class Ledger(a.Ledger):
            rule=='cool' and prev and prev[-1]['gain']<0 and t<self.release+900*U or rule=='pause' and pause(self.v['kind'],self.v['duration'],prev,t,self.release)):
             self.declined=True;self.skipped=True
             return None
+        mode=self.v.get('guard')
+        if mode and losses==1:
+            import signals
+            if signals.exclude(mode,self.hist['states'][t]):
+                self.declined=True;self.skipped=True;self.denied.add(t)
+                return None
         return pick
     def assess(self,row,frame,pick,last):
         # Diagnostics only. Called after a hypothetical attempt, before retry. Never mutates order state.
@@ -76,12 +82,19 @@ class Ledger(a.Ledger):
         loss=sum(z['gain']<0 for z in self.pref)
         self.cash_miss=[n,loss,int(e.cost(cap,5,self.r)<=self.cash+e.eps),t//U,a.money(self.cash),a.money(e.cost(cap,5,self.r))]
     def replay(self,row,frames,obs,public):
-        self.seen_attempt=False;self.cash_miss=None;self.skipped=False
+        self.denied=set();self.seen_attempt=False;self.cash_miss=None;self.skipped=False
         super().replay(row,frames,obs,public)
         if self.cash_miss and self.tags[-1] not in ('positive','negative','unknown'):self.blocked.append(self.cash_miss)
         if self.skipped and len(self.tags)<=576:self.policy_blocked+=1
         if self.tags[-1] not in ('positive','negative'):return
         tr=self.pref[-1];t=tr['t']*U
+        tr['signals']=self.hist['states'][t]
+        tr['drops']=len(self.denied)
+        if self.v.get('guard'):
+            import signals
+            k=(len(self.pref)-1)%10
+            if sum(x['gain']<0 for x in self.pref[-k-1:-1])==1:
+                assert not signals.exclude(self.v['guard'],tr['signals'])
         frame=next(x for x in frames if x[0]==t)
         b=frame[1];spot=frame[2][1];spot=spot if tr['side']=='up' else 1-spot
         vol=e.offer(b,tr['side'])[1]
@@ -158,11 +171,12 @@ def one_block(tag):
         trades[tag]={};trace[tag]={};reasons[tag]={};miss[tag]={}
         for k in p['record']:
             z=accounts[k,0]
-            trades[tag][k]=[a.trade(t)+t['pre']+[t['orig'],int(t['retry_true']),t['failed_cap'],t.get('evidence_price',t['price'])]+t['accounting']+[t['q']] for t in z.pref[:10]]
+            trades[tag][k]=[a.trade(t)+t['pre']+[t['orig'],int(t['retry_true']),t['failed_cap'],t.get('evidence_price',t['price'])]+t['accounting']+[t['q'],t['drops'],list(map(int,t['signals']))] for t in z.pref[:10]]
             trace[tag][k]=[p['codes'].index(mark) for mark in z.tags]
             reasons[tag][k]=dict(Counter(z.tags[:576]))
             miss[tag][k]=z.blocked[:4]
-        return d,effects,byday,trades,trace,reasons
+        import signals
+        return d,effects,byday,trades,trace,reasons,{tag:signals.cause(a,accounts,p)}
 
 def evaluate(panels,p):
     assert os.environ['GITHUB_ACTIONS']=='true'
@@ -170,6 +184,7 @@ def evaluate(panels,p):
     import terms
     byday={};effects={}
     d={};last=-1;trades={};trace={};reasons={};miss={};tables=defaultdict(lambda:defaultdict(Counter))
+    cause={}
     import multiprocessing
     global _panel_data
     _panel_data=(panels,p)
@@ -180,10 +195,10 @@ def evaluate(panels,p):
         last=panels[tag]['rows'][-1][1]
     with multiprocessing.get_context('fork').Pool(2) as pool:
         for row in pool.imap(one_block,keys,chunksize=1):
-            for obj,part in zip((d,effects,byday,trades,trace,reasons),row):obj.update(part)
+            for obj,part in zip((d,effects,byday,trades,trace,reasons,cause),row):obj.update(part)
     del _panel_data
     result={k:{b:metrics(q) for b,q in row.items()} for k,row in tables.items()}
-    return dict(effects=effects,byday=byday,blocks=d,summary=summary(d,p),joint=c.joint(d,p['sets']),stages=result,trades=trades,trace=trace,reasons=reasons,miss=miss,matched_prefix=True,guarded=True)
+    return dict(cause=cause,effects=effects,byday=byday,blocks=d,summary=summary(d,p),joint=c.joint(d,p['sets']),stages=result,trades=trades,trace=trace,reasons=reasons,miss=miss,matched_prefix=True,guarded=True)
 
 def verify(p):
     assert a.verify(p)

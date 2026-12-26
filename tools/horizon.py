@@ -19,6 +19,8 @@ def annotations(frames,en,p):
                 if cap>=p['rich']:outside.add(side)
         before[t]=set(seen)
     import terms
+    import signals
+    hist['states']=signals.states(frames,en,p)
     return prev,ft,hist,terms.tape(frames)
 
 class Account(f.Ledger):
