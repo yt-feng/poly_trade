@@ -27,7 +27,7 @@ def process(path):
     out=Path('sealed-delivery')
     out.mkdir(mode=0o700)
     vault.write_new(out/'part-0000.vault',vault.seal(vault.canonical(doc),recipient,rid))
-    status=dict(version=1,status='complete',stage='sealed_delivery',strategy_evaluated=True,
+    status=dict(version=1,status='complete',stage='sealed_delivery',strategy_evaluated=False,
         live_orders_enabled=False,plaintext_published=False,sealed_parts=1)
     vault.write_new(out/'status.json',vault.canonical(status)+b'\n')
 

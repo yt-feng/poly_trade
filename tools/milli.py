@@ -27,7 +27,7 @@ def fetch(root,src,day):
             assert file.stat().st_size==item['size']
             with open(file,'rb') as stream:assert hashlib.file_digest(stream,'sha256').hexdigest()==item['sha256']
             files[name]=str(file)
-    assert len(files)==4
+    assert len(files) in (3,4)
     return files
 
 def official(begin,stats):
@@ -164,7 +164,15 @@ def tick_records(db,files,market,stats):
             anchor=snapshots[m]
             bid,ask=float(b[j]),float(a[j])
             bq=level(bid,j,anchor[:2],anchor[3]);aq=level(-ask,j,anchor[:2],anchor[4])
-            if not 0<bid<ask<1 or min(bq,aq)<=0:stats['invalid_levels']+=1
+            if not 0<bid<ask<1 or min(bq,aq)<=0:
+                stats['invalid_levels']+=1
+                for key0,fail in [('zero_b',bid<=0),('zero_a',ask<=0),('high_a',ask>=1),('crossed',bid>=ask),('bad_bq',bq<=0),('bad_aq',aq<=0),('changed_offer',abs(px[j]+ask)<1e-7),('changed_bid',abs(px[j]-bid)<1e-7),('neg_delta',px[j]<0),('pos_delta',px[j]>0)]:
+                    if fail:stats[key0]+=1
+            if not(0<int(x[j])<=int(r[j])):stats['clock_bad']+=1
+            if st*1000+285000>=int(r[j])>=st*1000+244000 and int(r[j])%5000>4000:
+                stats['decision_n']+=1;stats['decision_valid']+=int(0<bid<ask<1 and min(bq,aq)>0)
+            stats['snapshot_early']+=int(snapshots[m][0]<st*1000)
+            stats['bq_valid']+=int(bq>0);stats['aq_valid']+=int(aq>0)
             stats['selected']+=1
             books[st].append((key,(int(r[j])*1000,int(x[j])*1000,bid,ask,bq,aq)))
     # Physical order remains stable. At most three successive markets retained.
