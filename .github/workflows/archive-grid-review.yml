@@ -1,0 +1,65 @@
+name: Public archive validation
+on:
+  push:
+    branches: [codex/public-replay-1226]
+    paths: [tools/archive_grid_review.py, tools/engine.py, .github/workflows/archive-grid-review.yml]
+permissions:
+  contents: read
+concurrency:
+  group: public-replay-1226
+  cancel-in-progress: false
+jobs:
+  offline:
+    if: github.repository == 'yt-feng/poly_trade' && github.actor == 'yt-feng' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install standard archive reader
+        run: python -m pip install -q -r requirements-vault.txt duckdb==1.4.3
+      - name: Confirm archive and check invariants
+        run: python tools/archive_grid_review.py prepare
+      - name: Reconcile historical clocks and seal
+        env:
+          PLAN: ${{ secrets.REVIEW_PLAN_1226_03 }}
+          RECIPIENT: ${{ vars.QUALITY_FIRST_RECIPIENT_ID }}
+        run: python tools/archive_grid_review.py run
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archive-envelope
+          path: sealed-delivery/
+          retention-days: 3
+          if-no-files-found: error
+  record:
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -q -r requirements-vault.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: archive-envelope
+          path: sealed-delivery/
+      - name: Confirm encrypted journal delivery
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECIPIENT: ${{ vars.QUALITY_FIRST_RECIPIENT_ID }}
+        run: |
+          python tools/publish_targeted_journal_episode.py --source sealed-delivery \
+            --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --recipient-id "$RECIPIENT" --cell-id archive-grid \
+            --receipt "$RUNNER_TEMP/receipt.json" > "$RUNNER_TEMP/status.txt" 2>&1
+
