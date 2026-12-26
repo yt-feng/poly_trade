@@ -27,7 +27,7 @@ def fetch(root,src,day):
             assert file.stat().st_size==item['size']
             with open(file,'rb') as stream:assert hashlib.file_digest(stream,'sha256').hexdigest()==item['sha256']
             files[name]=str(file)
-    assert len(files) in (3,4)
+    assert len(files)==4
     return files
 
 def official(begin,stats):
@@ -166,13 +166,7 @@ def tick_records(db,files,market,stats):
             bq=level(bid,j,anchor[:2],anchor[3]);aq=level(-ask,j,anchor[:2],anchor[4])
             if not 0<bid<ask<1 or min(bq,aq)<=0:
                 stats['invalid_levels']+=1
-                for key0,fail in [('zero_b',bid<=0),('zero_a',ask<=0),('high_a',ask>=1),('crossed',bid>=ask),('bad_bq',bq<=0),('bad_aq',aq<=0),('changed_offer',abs(px[j]+ask)<1e-7),('changed_bid',abs(px[j]-bid)<1e-7),('neg_delta',px[j]<0),('pos_delta',px[j]>0)]:
-                    if fail:stats[key0]+=1
-            if not(0<int(x[j])<=int(r[j])):stats['clock_bad']+=1
-            if st*1000+285000>=int(r[j])>=st*1000+244000 and int(r[j])%5000>4000:
-                stats['decision_n']+=1;stats['decision_valid']+=int(0<bid<ask<1 and min(bq,aq)>0)
-            stats['snapshot_early']+=int(snapshots[m][0]<st*1000)
-            stats['bq_valid']+=int(bq>0);stats['aq_valid']+=int(aq>0)
+                if 0<bid<ask<1:stats['missing_interior_size']+=1
             stats['selected']+=1
             books[st].append((key,(int(r[j])*1000,int(x[j])*1000,bid,ask,bq,aq)))
     # Physical order remains stable. At most three successive markets retained.
@@ -216,39 +210,49 @@ def prices(db,files,market,stats,carry):
     q="""select epoch_us(ts),price,twap_60s,event_lag_ms from read_parquet(?) where twap_60s>0 order by ts"""
     for x,v,m,lag in db.execute(q,[files['chainlink_ref']]).fetchall():
         if x%U or lag is None or lag<0:continue
-        t=x//U
-        native[t]=(x+math.ceil(float(lag)*1000),float(m))
+        t=x//U+9
+        # The vendor's time is the label of the 10s bucket. Its oracle value
+        # corresponds to the last second. Do not backdate the receipt.
+        native[t]=(max((t+1)*U,t*U+math.ceil(float(lag)*1000)),float(m))
         stats['native']+=1
         if t in raw and v:
             stats['spot_overlap']+=1;stats['spot_match']+=int(abs(float(v)-raw[t][1])<=.010001)
     # Require a complete, observed 60-second interval. Derived availability is
     # the latest receive time of its inputs. No backfilled or future prices.
     rolling={}
+    slow={}
     for t in raw:
-        seq=[raw.get(s) for s in range(t-59,t+1)]
+        seq=[raw.get(s) for s in range(t-62,t-2)]
         if None in seq:continue
-        rolling[t]=(max(r for r,_ in seq),math.fsum(v for _,v in seq)/60)
+        rolling[t]=(max((t+2)*U,max(r for r,_ in seq)),math.fsum(v for _,v in seq)/60)
         if t in native:
             stats['twap_overlap']+=1
             stats['twap_match']+=int(abs(rolling[t][1]-native[t][1])<=.010001)
     # Advance the most recent native anchor using only messages received by the decision.
     # For a derived observation use every entering and departing value and wait for all.
     anchored=dict(native)
+    anchored2=dict(native)
     for t,(r,v) in raw.items():
         if t in native:continue
         a=next((t-j for j in range(1,10) if t-j in native),None)
         if a is None:continue
-        incoming=[raw.get(i) for i in range(a+1,t+1)]
-        outgoing=[raw.get(i-60) for i in range(a+1,t+1)]
+        incoming=[raw.get(i-3) for i in range(a+1,t+1)]
+        outgoing=[raw.get(i-63) for i in range(a+1,t+1)]
         if None in incoming+outgoing:continue
-        deadline=max(native[a][0],max(rx for rx,_ in incoming+outgoing))
+        deadline=max((t+2)*U,native[a][0],max(rx for rx,_ in incoming+outgoing))
         anchored[t]=(deadline,native[a][1]+(math.fsum(z for _,z in incoming)-math.fsum(z for _,z in outgoing))/60)
-    stats['anchors_off_grid']=sum(t%10!=0 for t in native)
+        inc=[raw.get(i-2) for i in range(a+1,t+1)]
+        dep=[raw.get(i-62) for i in range(a+1,t+1)]
+        if None not in inc+dep:
+            anchored2[t]=(max((t+2)*U,native[a][0],max(rx for rx,_ in inc+dep)),native[a][1]+(math.fsum(z for _,z in inc)-math.fsum(z for _,z in dep))/60)
+    stats['anchors_off_grid']=sum(t%10!=9 for t in native)
+    slow={t:(max(r,(t+3)*U),x) for t,(r,x) in anchored.items()}
     for st,(_,w,_,lo,hi) in market.items():
-        for source,seq in (('native',native),('rolling',rolling),('anchor',anchored)):
+        for source,seq in (('native',native),('rolling',rolling),('anchor',anchored),('anchor2',anchored2)):
             for when,val in ((st,lo),(st+300,hi)):
                 if val and when in seq:
                     stats[source+'_official']+=1
+                    stats[source+'_dollar']+=int(abs(val-seq[when][1])<=1)
                     stats[source+'_cent']+=int(abs(val-seq[when][1])<=.010001)
             if st in seq and st+300 in seq and w in ('up','down'):
                 stats[source+'_tested']+=1
@@ -260,7 +264,7 @@ def prices(db,files,market,stats,carry):
     end=max(market)+300
     carry[:]=[{k:v for k,v in data.items() if k>=end-125} for data in (raw,native)]
     def lookup(seq,st):return slicer(seq,st)
-    return spots,dict(native=entries(native),rolling=entries(rolling),anchor=entries(anchored)),lookup
+    return spots,dict(native=entries(native),rolling=entries(rolling),anchor=entries(anchored),anchor2=entries(anchored2),delayed=entries(slow)),lookup
 
 def days(root,source,p,trades,reports):
     carry=[{},{}]
