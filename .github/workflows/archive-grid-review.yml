@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: public-replay-1227-3
+  group: public-replay-1227-4
   cancel-in-progress: false
 jobs:
   offline:
@@ -31,11 +31,11 @@ jobs:
         run: python -m pip install -q -r requirements-vault.txt duckdb==1.4.3 numpy==2.2.6 pyarrow==19.0.1 orjson==3.10.18 isal
       - name: Confirm archive and check invariants
         env:
-          PLAN: ${{ secrets.REVIEW_PLAN_1227_3 }}
+          PLAN: ${{ secrets.REVIEW_PLAN_1227_4 }}
         run: python tools/archive_grid_review.py prepare
       - name: Reconcile historical clocks and seal
         env:
-          PLAN: ${{ secrets.REVIEW_PLAN_1227_3 }}
+          PLAN: ${{ secrets.REVIEW_PLAN_1227_4 }}
           RECIPIENT: ${{ vars.QUALITY_FIRST_RECIPIENT_ID }}
         run: python tools/archive_grid_review.py run
       - uses: actions/upload-artifact@v4

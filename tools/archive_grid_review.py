@@ -8,8 +8,7 @@ def prepare(root):
     root.mkdir(mode=0o700)
     cfg=vault.load_json_bytes(os.environ.pop('PLAN').strip().encode(),40000)
     assert cfg['repository']==os.environ['GITHUB_REPOSITORY'] and cfg['commit']==os.environ['GITHUB_SHA']
-    assert cfg['source']['labels']['dataset']=='RabbitGo777/polymarket-updown-10s'
-    assert cfg['source']['race']['dataset']=='Tr4m0ryp/polymarket-btc-feedrace'
+    assert all(t['dataset']=='Fahri-5/updown-5m-polymarket-raw' for t in cfg['source'].values())
 
 def process(path):
     rid=os.environ['RECIPIENT']
@@ -30,7 +29,7 @@ def process(path):
     out=Path('sealed-delivery')
     out.mkdir(mode=0o700)
     vault.write_new(out/'part-0000.vault',vault.seal(vault.canonical(doc),recipient,rid))
-    status=dict(version=1,status='complete',stage='sealed_delivery',strategy_evaluated=True,
+    status=dict(version=1,status='complete',stage='sealed_delivery',strategy_evaluated=False,
         live_orders_enabled=False,plaintext_published=False,sealed_parts=1)
     vault.write_new(out/'status.json',vault.canonical(status)+b'\n')
 
