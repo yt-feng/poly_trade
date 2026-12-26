@@ -1,181 +1,254 @@
-"""Bounded offline quote diagnostics. No account, trading or network dependencies."""
-import csv
+"""Bounded historical event review. Offline only. No order interface."""
+import csv, math
 from collections import Counter
-from datetime import datetime, timedelta
-import math
+from datetime import datetime as dt
+S=('up','down')
+EPS=1e-8
 
-def stamp(s):
-    x=datetime.fromisoformat(s)
-    if x.tzinfo is None:
-        raise ValueError('missing clock')
+def ts(v):
+    z=dt.fromisoformat(v)
+    assert z.tzinfo
+    return int(z.timestamp())
+
+def num(v):
+    x=float(v)
+    assert math.isfinite(x)
     return x
 
-def numeric(x):
-    v=float(x)
-    if not math.isfinite(v):
-        raise ValueError('invalid number')
-    return v
+def cost(a,r):
+    return a+r*a*(1-a)
+def net(b,r):
+    return b-r*b*(1-b)
 
-def select(f, p):
-    # Decision inputs are deliberately restricted to prefix fields.
-    asks={s:numeric(f[f'buy_{s}_price_2m']) for s in ('up','down')}
-    if asks['up']==asks['down']:
+def snapshot(d,k,target,close,p):
+    if d[k+'_quote_status']!='selected' or d[k+'_full_book_valid']!='True':
         return None
-    side=sorted(asks, key=asks.get)[p['side_rank']]
-    delta=numeric(f['mid_up_prob_change_2m'])*(1 if side=='up' else -1)
-    offering=numeric(f[f'buy_{side}_size_2m'])
-    demand=numeric(f[f'sell_{side}_size_2m'])
-    for x,(lo,hi) in [(asks[side],p['price_range']),(delta,p['change_range'])]:
-        if not lo-1e-10<=x<=hi+1e-10:
+    t=ts(d[k+'_quote_ts'])
+    if t>=close or not target<=t<=target+p['tol']:
+        return None
+    return t, {s:tuple((num(d[f'{k}_{a}_{s}_cents'])/100,num(d[f'{k}_{a}_{s}_size'])) for a in ('buy','sell')) for s in S}
+
+def records(root,p):
+    keys={v[0]:v[1:] for v in p['signals']}
+    assert len(keys)==len(p['signals'])
+    ordered=[]
+    with (root/'features.csv').open() as a,(root/'quote-cash-domains.csv').open() as b:
+        for f,d in zip(csv.DictReader(a),csv.DictReader(b),strict=True):
+            mid=f['market_id']
+            t=ts(f['decision_ts'])
+            c=ts(f['market_close_ts'])
+            assert mid==d['market_id'] and t==ts(d['decision_ts'])==ts(f['first_quote_ts'])+120 and t<c
+            fav=f['side']
+            for k,act in [('entry','buy'),('exit','sell')]:
+                if d[k+'_quote_status']=='selected' and d[k+'_available_shares']:
+                    assert num(d[k+'_available_shares'])==num(d[f'{k}_{act}_{fav}_size'])
+            prefix={s:(num(f[f'buy_{s}_price_2m']),num(f[f'buy_{s}_size_2m']),num(f[f'sell_{s}_size_2m'])) for s in S}
+            estimate=None
+            if mid in keys:
+                side,t0,a0,e=keys[mid]
+                assert side==fav and ts(t0)==t and abs(num(a0)-prefix[side][0])<EPS
+                estimate=num(e)
+            entry=snapshot(d,'entry',t+p['entry_wait'],c,p)
+            ex=snapshot(d,'exit',entry[0]+p['exit_wait'],c,p) if entry else None
+            ordered.append((t,f['slug'],mid,c,prefix,fav,num(f['mid_up_prob_change_2m']),estimate,entry,ex))
+    seen=set()
+    rows=[]
+    for row in sorted(ordered,key=lambda r:r[:3]):
+        if row[1] not in seen:
+            rows.append(row)
+            seen.add(row[1])
+    assert sum(r[7]!=None for r in rows)==len(keys)
+    return rows
+
+def exit_at(row,p,side,q,r,allow):
+    t,_,mid,c,pre,fav,delta,e,ent,ex=row
+    if not ex:
+        return 'missing'
+    when=ex[0]
+    price,size=ex[1][side][1]
+    if price>p['slip'] and size*p['depth']+EPS>=q:
+        return when,net(price-p['slip'],r),0
+    if not allow or mid not in p['traces']:
+        return 'thin_or_invalid'
+    original,entry_time,trace=p['traces'][mid]
+    if original!=side or ts(entry_time)!=ent[0] or len(trace)<2:
+        return 'no_retry_witness'
+    first=trace[0]
+    if not first[2] or ts(first[2])!=when or abs(num(first[3])-price)>EPS or abs(num(first[4])-size)>EPS:
+        return 'cannot_match'
+    for i,arr,selected,bid,depth in trace[1:]:
+        if i>p['max_retry'] or ts(arr)!=when+p['retry_wait'] or not selected:
+            return 'bad_clock'
+        when=ts(selected)
+        if not ts(arr)<=when<=ts(arr)+p['tol'] or when>=c or when>ent[0]+p['exit_wait']+p['retry_end']:
+            return 'bad_clock'
+        if num(depth)*p['depth']+EPS>=q and num(bid)>p['slip']:
+            return when,net(num(bid)-p['slip'],r),i
+    return 'retry_exhausted'
+
+def proposal(row,p,mode,cash,scaled):
+    t,_,mid,c,pre,fav,delta,e,ent,ex=row
+    if mode=='saved':
+        if e is None: return None
+        s=fav
+    elif mode=='low':
+        if pre[S[0]][0]==pre[S[1]][0]:return None
+        s=min(S,key=lambda k:pre[k][0])
+        a,ask,bid=pre[s]
+        if not p['bounds'][0]-EPS<=a<=p['bounds'][1]+EPS or delta*(1 if s==S[0] else -1)>p['delta']+EPS or min(ask,bid)<=0 or bid<ask*p['imbalance']:
             return None
-    if min(offering,demand)<=0:
-        return None
-    return side,asks[side],demand>=offering*p['imbalance_min']
+    else:
+        s=fav
+        a,ask,bid=pre[s]
+        if mode=='support' and bid<ask*p['imbalance']:return None
+    n=max(p['min_units'],math.floor(cash*p['scale']+EPS)) if scaled else math.inf
+    return s,n
 
-def snapshot(data,side,kind,target,close,p):
-    if data[kind+'_quote_status']!='selected' or data[kind+'_full_book_valid']!='True':
-        return None
-    ts=stamp(data[kind+'_quote_ts'])
-    if ts>=close or not 0<=(ts-target).total_seconds()<=p['tolerance']:
-        return None
-    # Source fields follow the taker's action. buy_size = ask, sell_size = bid.
-    action='buy' if kind=='entry' else 'sell'
-    price=numeric(data[f'{kind}_{action}_{side}_cents'])/100
-    capacity=numeric(data[f'{kind}_{action}_{side}_size'])*p['depth_factor']
-    if not 0<price<1 or capacity<0:
-        return None
-    return ts,price,capacity
-
-def entry(d,side,ask,decision,close,cash,p):
-    q=snapshot(d,side,'entry',decision+timedelta(seconds=p['entry_wait']),close,p)
-    if q is None:
-        return 'missing_entry'
-    when,raw,depth=q
+def try_buy(row,plan,p,mode,cash,r,floor):
+    t,_,mid,c,pre,fav,delta,e,ent,ex=row
+    s,n=plan
+    a,ask,bid=pre[s]
+    if mode in ('support','baseline') and min(ask,bid)*p['depth']+EPS<n:
+        return 'initial_depth'
+    if not ent:return 'no_entry'
+    (raw,depth),(_,pressure)=ent[1][s]
     paid=raw+p['slip']
-    if not 0<paid<1 or paid>ask+p['limit_add']+1e-10:
-        return 'limit'
-    per=paid+p['fee']*paid*(1-paid)
-    units=math.floor(min(depth,cash*p['budget_fraction']/per)+1e-10)
-    if units<p['min_units'] or units*paid+1e-10<p['min_amount']:
-        return 'entry_depth' if math.floor(depth+1e-10)<max(p['min_units'],math.ceil(p['min_amount']/paid-1e-10)) else 'budget'
-    return when,raw,per,units
+    if not 0<raw<paid<1:return 'invalid'
+    if mode=='saved':
+        if not p['slip']<e<1 or net(e-p['slip'],r)-cost(paid,r)+EPS<p['edge']:
+            return 'limit'
+    elif raw>a+EPS:return 'limit'
+    if mode=='support' and pressure<depth:return 'lost_support'
+    price=cost(paid,r)
+    cap=math.floor(depth*p['depth']+EPS)
+    budget=math.floor(cash*p['fraction']/price+EPS)
+    q=min(cap,budget,n)
+    if q<p['min_units'] or q*paid+EPS<floor:
+        if cap<p['min_units'] or cap*paid+EPS<floor:return 'entry_depth'
+        return 'budget_or_minimum'
+    return s,q,q*price
 
-def closing(d,side,position,close,p):
-    when,raw,per,units=position
-    q=snapshot(d,side,'exit',when+timedelta(seconds=p['exit_wait']),close,p)
-    if not q:
-        return 'missing_exit'
-    ts,price,depth=q
-    if depth+1e-10<units:
-        return 'thin_exit'
-    px=price-p['slip']
-    if not 0<px<1:
-        return 'invalid_exit'
-    return max(close+timedelta(seconds=p['release_delay']),ts),px-p['fee']*px*(1-px),price
+def record(t0):
+    return dict(start=t0,counts=Counter(),prefix=[],pnl=[],locked=None)
 
-def evaluate(rows,p,group):
-    stats=Counter()
-    attempted=Counter()
-    locked=False
-    lock_detail=None
-    release=None
-    start=rows[0][0]
-    last=rows[-1][0]
+def finish(log,cash):
+    pnl=log.pop('pnl')
+    changes=[x['delta'] for x in log['prefix']]
+    return dict(**log,n=len(pnl),wins=sum(x>0 for x in pnl),liquid=round(cash,6),
+                closed_pnl=round(sum(pnl),6),without_best=round(sum(pnl)-max([0]+pnl),6),
+                prefix_ex_best=round(sum(changes)-max([0]+changes),6),prefix_wins=sum(x>0 for x in changes))
+
+def run(rows,p,mode,r,floor,scaled=True,allow=False):
     cash=p['cash']
-    independent=[]
-    quotes=[]
-    prefix=[]
-    n=0
-    net=0.
-    for decision,close,signal,d in rows:
-        if not signal or (group=='target' and not signal[2]) or (group=='other' and signal[2]):
+    log=record(rows[0][0])
+    reasons=log['counts']
+    release=0
+    for row in rows:
+        t,_,mid,c,pre,fav,delta,e,ent,ex=row
+        plan=proposal(row,p,mode,cash,scaled)
+        if not plan:continue
+        reasons['signals']+=1
+        if log['locked']:
+            reasons['blocked']+=1
             continue
-        side,ask,_=signal
-        stats['signals']+=1
-        # Matched price-only attribution, never credited to any portfolio.
-        q=snapshot(d,side,'entry',decision+timedelta(seconds=p['entry_wait']),close,p)
-        if q and q[1]+p['slip']<=ask+p['limit_add']+1e-10 and q[1]+p['slip']<1:
-            exit_quote=snapshot(d,side,'exit',q[0]+timedelta(seconds=p['exit_wait']),close,p)
-            if exit_quote and exit_quote[1]>p['slip']:
-                a,b=q[1]+p['slip'],exit_quote[1]-p['slip']
-                gross=exit_quote[1]-q[1]
-                fee=p['fee']*(a*(1-a)+b*(1-b))
-                quotes.append((gross,b-a-fee,fee))
-        # Isolated fixed-cash diagnostics never feed back into the ledger.
-        shadow=entry(d,side,ask,decision,close,p['cash'],p)
-        if isinstance(shadow,str):
-            attempted[shadow]+=1
-        else:
-            exit_obs=closing(d,side,shadow,close,p)
-            if isinstance(exit_obs,str):
-                attempted[exit_obs]+=1
-            else:
-                attempted['complete']+=1
-                independent.append((exit_obs[2]-shadow[1],exit_obs[1]-shadow[2]))
-        if locked:
-            stats['blocked_by_lock']+=1
+        if t<=release:
+            reasons['waiting']+=1
             continue
-        if release is not None and decision<=release:
-            stats['pending']+=1
+        position=try_buy(row,plan,p,mode,cash,r,floor)
+        if isinstance(position,str):
+            reasons[position]+=1
             continue
-        pos=entry(d,side,ask,decision,close,cash,p)
-        if isinstance(pos,str):
-            stats[pos]+=1
+        s,q,debit=position
+        assert cash+EPS>=debit
+        cash-=debit
+        reasons['opened']+=1
+        res=exit_at(row,p,s,q,r,allow)
+        if isinstance(res,str):
+            log['locked']=dict(decision=t,entry=ent[0],reason=res,q=q,debit=round(debit,6),observed_depth=ex[1][s][1][1] if ex else None)
             continue
-        when,price,cost,units=pos
+        last,sale,idx=res
+        assert t<ent[0]<last<c
+        release=c+p['release']
+        reasons['retry_success']+=int(idx>0)
+        cash+=sale*q
+        change=sale*q-debit
+        log['pnl'].append(change)
+        if len(log['prefix'])<p['n']:
+            log['prefix'].append(dict(decision=t,entry=ent[0],exit=last,release=release,side=s,q=q,debit=round(debit,6),retry=idx,
+                delta=round(change,6),after=round(cash,6),hours=round((release-log['start'])/3600,4)))
+    assert reasons['opened']==len(log['pnl'])+int(bool(log['locked']))
+    return finish(log,cash)
+
+def pair(rows,p,r,floor,slip,depth):
+    cash=p['cash']
+    log=record(rows[0][0])
+    m=log['counts']
+    release=0
+    for row in rows:
+        t,_,mid,c,pre,fav,delta,e,ent,ex=row
+        limits=[pre[s][0]+slip for s in S]
+        if sum(limits)-2*slip<1-EPS:m['gross']+=1
+        unit=sum(cost(x,r) for x in limits)
+        if unit>=1-EPS or min(limits)<=0 or max(limits)>=1:continue
+        m['net']+=1
+        qmin=max(p['min_units'],math.ceil(floor/min(limits)-EPS))
+        cap=math.floor(min(pre[s][1] for s in S)*depth+EPS)
+        if cap>=qmin and unit*qmin<=p['cash']+EPS:m['fixed_budget']+=1
+        if log['locked'] or t<=release:
+            m['blocked']+=1
+            continue
+        q=min(cap,math.floor(cash/unit+EPS))
+        if q<qmin:
+            m['size_or_budget']+=1
+            continue
+        if ent is None:
+            m['missing']+=1
+            continue
+        legs=[]
+        for s,limit in zip(S,limits):
+            price,vol=ent[1][s][0]
+            amt=price+slip
+            if 0<price and amt<=limit+EPS and vol*depth+EPS>=q and amt*q+EPS>=floor:
+                legs.append((s,cost(amt,r)*q))
+        if not legs:
+            m['none']+=1
+            continue
         before=cash
-        cash-=units*cost
-        assert cash>=-1e-8
-        stats['opened']+=1
-        result=closing(d,side,pos,close,p)
-        if isinstance(result,str):
-            stats[result]+=1
-            locked=True
-            lock_detail=dict(before=round(before,6),debit=round(units*cost,6),units=units,
-                             reason=result,decision=decision.isoformat(),entry=when.isoformat(),
-                             exit=d['exit_quote_ts'],ask=price,bid_cents=d[f'exit_sell_{side}_cents'],
-                             exit_size=d[f'exit_sell_{side}_size'])
-            continue
-        release,proceeds,_=result
-        cash+=units*proceeds
-        n+=1
-        net+=cash-before
-        if len(prefix)<p['n']:
-            prefix.append(dict(elapsed_h=round((release-start).total_seconds()/3600,4),
-                               units=units,after=round(cash,6),change=round(cash-before,6)))
-    assert sum(attempted.values())==stats['signals']
-    assert stats['opened']==n+int(locked)
-    assert sum(stats[k] for k in ['pending','blocked_by_lock','limit','missing_entry','entry_depth','budget','opened'])==stats['signals']
-    def mean(k):
-        return round(math.fsum(r[k] for r in independent)/len(independent),8) if independent else None
-    return dict(matched_prices_only=len(quotes),price_only_averages=[round(math.fsum(x[i] for x in quotes)/len(quotes),8) for i in range(3)] if quotes else None,
-                scope=len(rows),first_decision=start.isoformat(),last_decision=last.isoformat(),
-                ledger=dict(stats),completed=n,unresolved=int(locked),lock_detail=lock_detail,ending_liquid=round(cash,6),
-                settled_change=round(net,6),prefix=prefix,isolated=dict(attempted),
-                isolated_gross_per_unit=mean(0),isolated_net_per_unit=mean(1),
-                isolated_positive=sum(v[1]>0 for v in independent))
+        cash-=sum(x[1] for x in legs)
+        assert cash>=-EPS
+        if len(legs)==1:
+            s=legs[0][0]
+            m['only_'+s]+=1
+            response=exit_at(row,p,s,q,r,False)
+            if isinstance(response,str):
+                log['locked']=dict(side=s,q=q,decision=t,reason=response)
+                continue
+            cash+=response[1]*q
+        else:
+            m['both']+=1
+            cash+=q
+        release=c+p['release']
+        log['pnl'].append(cash-before)
+        if len(log['prefix'])<p['n']:
+            log['prefix'].append(dict(decision=t,q=q,legs=len(legs),after=round(cash,6),delta=round(cash-before,6),hours=round((release-log['start'])/3600,4)))
+    return finish(log,cash)
 
 def review(root,p):
-    with (root/'features.csv').open() as a,(root/'quote-cash-domains.csv').open() as b:
-        ordered=[]
-        for f,d in zip(csv.DictReader(a),csv.DictReader(b),strict=True):
-            assert f['market_id']==d['market_id'] and stamp(f['decision_ts'])==stamp(d['decision_ts'])
-            for kind,act in [('entry','buy'),('exit','sell')]:
-                if d[kind+'_quote_status']=='selected' and d[kind+'_available_shares']:
-                    assert numeric(d[kind+'_available_shares'])==numeric(d[f"{kind}_{act}_{f['side']}_size"])
-            decision=stamp(f['decision_ts'])
-            close=stamp(f['market_close_ts'])
-            assert decision==stamp(f['first_quote_ts'])+timedelta(seconds=120) and decision<close
-            ordered.append((decision,f['slug'],f['market_id'],close,select(f,p),d))
-    rows=[]
-    seen=set()
-    for decision,slug,_,close,signal,d in sorted(ordered,key=lambda r:r[:3]):
-        if slug in seen:
-            continue
-        seen.add(slug)
-        rows.append((decision,close,signal,d))
-    cuts=[0]+[int(len(rows)*q) for q in p['cuts']]+[len(rows)]
-    blocks=[rows[i:j] for i,j in zip(cuts,cuts[1:])]+[rows]
-    reports=[{g:evaluate(block,p,g) for g in ['target','control','other']} for block in blocks]
-    return dict(rows=len(ordered),distinct=len(rows),blocks=reports,model_fits=0,
-                new_data=False,verified_canary_fills=0,actual_fills=0,live_orders_enabled=False)
+    rows=records(root,p)
+    saved=[row for row in rows if row[7]!=None]
+    high,low=p['fees']
+    base,old=p['base_amount'],p['legacy_amount']
+    out=dict(rows=len(rows),first=rows[0][0],last=rows[-1][0],saved_count=len(saved),live_orders_enabled=False,actual_fills=0,verified_canary_fills=0)
+    out['saved']={tag:run(saved,p,'saved',fee,amt,True,allow) for tag,fee,amt,allow in [
+        ('original_cost',high,base,True),('reduced_cost',low,base,True),('without_retry',high,base,False),
+        ('legacy_floor',high,old,True),('shares_only',high,0,True)]}
+    for key,g in [('all',rows),('late',rows[int(len(rows)*p['cut']):])]:
+        block={}
+        for mode in ['low','support','baseline']:
+            block[mode]={tag:run(g,p,mode,r,base) for tag,r in [('original_cost',high),('reduced_cost',low)]}
+        block['low']['amount_only']=run(g,p,'low',high,base,False)
+        block['pair']={tag:pair(g,p,r,a,s,d) for tag,r,a,s,d in [
+            ('original_cost',high,base,p['slip'],p['depth']),('reduced_cost',low,base,p['slip'],p['depth']),
+            ('legacy_floor',high,old,p['slip'],p['depth']),('ideal',0,0,0,1)]}
+        out[key]=block
+    return out

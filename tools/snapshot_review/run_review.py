@@ -33,7 +33,8 @@ def run():
                     live_orders_enabled=False,plaintext_published=False,sealed_parts=1)
         vault.write_new(out/'status.json',vault.canonical(status)+b'\n')
     except Exception as e:
-        print('Stopped during',stage,type(e).__name__,file=sys.stderr)
+        import traceback
+        print('Stopped during',stage,type(e).__name__,[t.lineno for t in traceback.extract_tb(e.__traceback__)],file=sys.stderr)
         raise SystemExit(1) from None
     finally:
         shutil.rmtree(private)
