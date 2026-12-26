@@ -40,6 +40,9 @@ def adjusted(v,side,cap,spot,features,prior,failed,r,margin,recent=(False,False,
     cut=v['delta'] if policy=='drift' and imb or policy=='lateflow' and loss and imb else 0.
     if policy in ('one','deeper','frozen'):cut=v['delta']
     if (policy=='rich' and cap>=v['pivot']) or (loss and policy=='post') or (loss and policy=='weak' and adverse) or (loss and policy=='cautious' and soft):cut=v['delta']
+    if policy in ('either','both'):
+        premium=cap>=v['pivot']
+        if (premium or loss) if policy=='either' else (premium and loss):cut=v['delta']
     bound=round(cap-cut,6)
     if side in failed and policy in ('stick','pair','dual','union','first'):
         if policy=='first':return None
@@ -57,7 +60,7 @@ def evaluate(a,accounts,d,p):
             x,y=d[ref][str(o)],d[key][str(o)]
             row.update(a.link(base,acc,[x,y]))
             left,right=(a.settled(q,48)[:10] for q in (base,acc))
-            if v.get('quote_rule') in ('book','spot','weak','cautious','post'):
+            if v.get('quote_rule') in ('book','spot','weak','cautious','post','both'):
                 n=x['l1'] or len(left)
                 assert len(right)>=n
                 assert [a.trade(t) for t in left[:n]]==[a.trade(t) for t in right[:n]]
@@ -93,6 +96,28 @@ def finish(g,p):
         if p['runs'][k].get('quote_rule') in ('stick','pair','dual','union'):assert z['raised']==0
         more[k]=dict(z)
     g['totals']={k:{f:round(val,6) for f,val in z.items()} for k,z in more.items()}
+    def pairs(tagset,profile):
+        q=Counter()
+        for t in tagset:
+            for off in p['offsets']:
+                outcomes=[]
+                for variant in ('cool',profile):
+                    group=[g['blocks'][t][k][str(off)] for k in p['sets'][variant+'18']]
+                    outcomes.append(all(z['ok'] for z in group))
+                    q[variant+'_all']+=int(outcomes[-1])
+                    q[variant+'_min']+=min(z['free'] for z in group)
+                    q[variant+'_early']+=int(all(z['ok'] for z in group[:6]))
+                q['gained']+=int(outcomes==[False,True])
+                q['lost']+=int(outcomes==[True,False])
+                q['same']+=int(all(outcomes))
+        return {n:round(x,6) for n,x in q.items()}
+    g['paired']={}
+    for k in p['contrast_keys']:
+        z={'total':pairs(g['blocks'],k)}
+        z.update({tag:pairs([tag],k) for tag in g['blocks']})
+        assert z['total'][k+'_all']==g['joint'][k+'18']['all']['passed']
+        assert z['total']['cool_all']==g['joint']['cool18']['all']['passed']
+        g['paired'][k]=z
     return g
 
 def verify(p,r,a):
@@ -133,5 +158,12 @@ def verify(p,r,a):
     assert both[last]['down']==(False,False,False)
     assert tape(seq[:3])[t+2*U]==both[t+2*U]
     assert tape(seq[:3]+seq[4:])[last]['up']==(False,False,False)
+    for name in ('either','both'):
+        for before in ([],[{'gain':-1}]):
+            for top in (False,True):
+                cap=.9 if top else .89
+                v={'quote_rule':name,'pivot':.9,'delta':.01}
+                expected=(top or bool(before)) if name=='either' else (top and bool(before))
+                assert abs(adjusted(v,'up',cap,.93,feat,before,{},.05,.02)-(cap-.01*int(expected)))<e.eps
     return True
 
