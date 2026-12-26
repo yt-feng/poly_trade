@@ -48,6 +48,7 @@ ANCHORS = """
 # Each bucket [s, s+1) contributes (a) its last observation, (b) the last
 # exactly at s, (c) the first at/after s whose exchange clock reached s,
 # (d) the inclusive right endpoint of the previous bucket's one-second wait.
+# Also retain first arrivals in each half of a one-second wait offset by 500ms.
 # Preserve invalid first observations instead of looking ahead for more depth.
 # file_row_number < 1e9 in every partition, so k is an exact integer tiebreaker.
 DELTAS = """
@@ -67,6 +68,8 @@ DELTAS = """
            arg_min(val, k) FILTER (WHERE x >= sec * 1000 OR x <= 0),
            arg_min(val, k) FILTER (WHERE ns_in_sec = 0
                                      AND (x >= (sec - 1) * 1000 OR x <= 0))
+           ,arg_min(val,k) FILTER (WHERE ns_in_sec>=500000000 AND (x>=sec*1000+500 OR x<=0))
+           ,arg_min(val,k) FILTER (WHERE ns_in_sec<=500000000 AND (x>=sec*1000-500 OR x<=0))
     FROM projected
     GROUP BY token_id, sec
 """
