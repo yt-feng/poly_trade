@@ -150,6 +150,53 @@ def summary(d,p):
     return stats
 
 
+def audit_room(a,accounts,d,p):
+    stats={}
+    for name in p['room_profiles']:
+        total=Counter()
+        for k in p['sets'][name+'18']:
+            ref=p['runs'][k]['reference']
+            for off in p['offsets']:
+                l,r=[a.settled(accounts[key,off],48)[:10] for key in (ref,k)]
+                x,y=d[ref][str(off)],d[k][str(off)]
+                z=[t for t in r if t.get('cash_cut')]
+                if name in ('twice',):assert x['l2']==y['l2']
+                if name!='liquidguard':assert x['l1']==y['l1']
+                assert x['l1']==y['l1']
+                j=0
+                while j<min(len(l),len(r)) and a.trade(l[j])==a.trade(r[j]):j+=1
+                diff=len(l)!=len(r) or j<len(r)
+                if diff:assert j and any(t['gain']<0 for t in l[:j])
+                for t in z:
+                    assert t['q']==5 and t['cash_cut']>t['cap'] and t['price']<=t['cap']+e.eps
+                total['n']+=1
+                total['distinct_path']+=int(diff)
+                total['with_fill']+=int(bool(z))
+                total['fills']+=len(z)
+                total['winner']+=sum(t['gain']>0 for t in z)
+                total['net']+=sum(t['gain'] for t in z)
+                total['size6']+=sum(t['q']==6 for t in r)
+                total['size6path']+=int(any(t['q']==6 for t in r))
+                total['old6']+=sum(t['q']==6 for t in l)
+                total['old6path']+=int(any(t['q']==6 for t in l))
+                if diff:
+                    direct=j<len(r) and bool(r[j].get('cash_cut'))
+                    label='direct' if direct else 'indirect'
+                    total[label]+=1
+                    total[label+'_ok']+=int(y['ok'])-int(x['ok'])
+                    total[label+'_faster']+=int(y['n']==len(l)==10 and y['hours']<x['hours'])
+                    total[label+'_cash']+=y['free']-x['free']
+                total['ten_now']+=int(y['n']==10 and x['n']<10)
+                total['ten_now_ok']+=int(y['ok'] and x['n']<10)
+                total['ten_no']+=int(y['n']<10 and x['n']==10)
+                total['alive']+=int(y['ok'] and x['why'] in ('percent','cash'))
+                total['stalled']+=int(y['why'] in ('percent','cash'))
+                total['old_stalled']+=int(x['why'] in ('percent','cash'))
+                total['cash_low']+=int(y['free']<5)
+                total['old_low']+=int(x['free']<5)
+        stats[name]=a.clean(total)
+    return stats
+
 def one_block(tag):
         import waiting,terms
         panels,p=_panel_data
@@ -174,12 +221,11 @@ def one_block(tag):
         trades[tag]={};trace[tag]={};reasons[tag]={};miss[tag]={}
         for k in p['record']:
             z=accounts[k,0]
-            trades[tag][k]=[a.trade(t)+t['pre']+[t['orig'],int(t['retry_true']),t['failed_cap'],t.get('evidence_price',t['price'])]+t['accounting']+[t['q'],t['drops'],list(map(int,t['signals']))] for t in z.pref[:10]]
+            trades[tag][k]=[a.trade(t)+t['pre']+[t['orig'],int(t['retry_true']),t['failed_cap'],t.get('evidence_price',t['price'])]+t['accounting']+[t['q'],t['drops'],list(map(int,t['signals'])),t.get('cash_cut')] for t in z.pref[:10]]
             trace[tag][k]=[p['codes'].index(mark) for mark in z.tags]
             reasons[tag][k]=dict(Counter(z.tags[:576]))
             miss[tag][k]=z.blocked[:4]
-        import signals
-        return d,effects,byday,trades,trace,reasons,{tag:signals.cause(a,accounts,p)}
+        return d,effects,byday,trades,trace,reasons,{tag:audit_room(a,accounts,d[tag],p)}
 
 def evaluate(panels,p):
     assert os.environ['GITHUB_ACTIONS']=='true'

@@ -77,6 +77,12 @@ class Ledger(c.Portfolio):
                 if earlier:assert earlier[-1]['release_us']<t
                 assert adjusted_cap is not None
                 check,tr['accounting']=sizing.choose(self.v,self.r,adjusted_cap,earlier,t,origin,True,tr['q'])
+                if self.v.get('room'):
+                    old=sizing.choose({**self.v,'room':None},self.r,adjusted_cap,earlier,t,origin)
+                    assert old>=check
+                    if old>check:
+                        assert earlier and sizing.debit(old,self.r)>sizing.units(earlier[-1]['after'])*3//5
+                        tr['cash_cut']=old
                 if tr['q']==6:
                     assert self.v.get('size_rule') and tr['after']-tr['gain']>=12-e.eps
                 assert check==tr['cap'] and tr['accounting'][1]+tr['accounting'][4]<tr['accounting'][2]
