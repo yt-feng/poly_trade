@@ -67,7 +67,7 @@ class Ledger(c.Portfolio):
                 k=(len(self.pref)-1)%10
                 earlier=self.pref[-1-k:-1]
                 if earlier:assert earlier[-1]['release_us']<t
-                assert tr['cap']==adjusted(self.v,side,cap,tr['raw_spot'],feature[t],earlier,self.failed_caps,self.r,self.p['edge'])
+                assert tr['cap']==adjusted(self.v,side,cap,tr['raw_spot'],feature[t],earlier,self.failed_caps,self.r,self.p['edge'],self.context[t][side])
             else:assert tr['cap']==cap
             tr['orig']=cap
             tr['feature']=[round(x,7) if x is not None else None for x in feature[t]]

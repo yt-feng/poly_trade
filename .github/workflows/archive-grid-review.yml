@@ -6,16 +6,16 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: public-replay-1227-record
+  group: public-replay-1227-22
   cancel-in-progress: false
 jobs:
-  record:
+  combine:
     if: github.repository == 'yt-feng/poly_trade' && github.actor == 'yt-feng' && github.run_attempt == 1
-    runs-on: ubuntu-latest
-    timeout-minutes: 24
     permissions:
       actions: read
-      contents: write
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 17
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,8 +27,37 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 51999932522
-          pattern: archive-envelope-0
+          run-id: 51991788002
+          pattern: offline-panel-*
+          path: handoff/
+      - name: Verify clocks and seal results
+        env:
+          PLAN: ${{ secrets.REVIEW_PLAN_1227_22 }}
+          RECIPIENT: ${{ vars.QUALITY_FIRST_RECIPIENT_ID }}
+        run: python tools/archive_grid_review.py combine
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archive-envelope-0
+          path: sealed-delivery/
+          retention-days: 3
+          if-no-files-found: error
+  record:
+    needs: combine
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -q -r requirements-vault.txt duckdb==1.4.3
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: archive-envelope-*
           path: sealed-delivery/
       - name: Confirm encrypted journal delivery
         env:
@@ -36,11 +65,10 @@ jobs:
           RECIPIENT: ${{ vars.QUALITY_FIRST_RECIPIENT_ID }}
         run: |
           set -eu
-          python -c "import os; print(os.stat('sealed-delivery/archive-envelope-0/part-0000.vault').st_size)"
           for i in 0; do
             retry=0
             until python tools/publish_targeted_journal_episode.py --source "sealed-delivery/archive-envelope-$i" \
-              --run-id 51999932522 --run-attempt 1 \
+              --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
               --recipient-id "$RECIPIENT" --cell-id "archive-grid-$i" \
               --receipt "$RUNNER_TEMP/receipt-$i.json" > "$RUNNER_TEMP/status-$i.txt" 2>&1; do
               retry=$((retry+1))

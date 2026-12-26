@@ -34,7 +34,7 @@ class Ledger(h.Account):
             if self.v.get('quote_rule'):
                 from terms import adjusted
                 x=frames[0][2][1];spot=x if side=='up' else 1-x
-                adjusted_cap=adjusted(self.v,side,cap,spot,self.feature[t],prev,self.failed_caps,self.r,self.p['edge'])
+                adjusted_cap=adjusted(self.v,side,cap,spot,self.feature[t],prev,self.failed_caps,self.r,self.p['edge'],self.context[t][side])
                 if adjusted_cap is None:
                     self.declined=True
                     return None

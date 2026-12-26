@@ -4,7 +4,30 @@ import engine as e
 import flow
 U=e.U
 
-def adjusted(v,side,cap,spot,features,prior,failed,r,margin):
+def tape(frames):
+    history={};state={}
+    for t,b,_,_ in frames:
+        assert t not in history and b[0]<=t
+        history[t]=b
+        state[t]={}
+        for side in ['up','down']:
+            rows=[]
+            for i in range(5):
+                x=history.get(t-i*U)
+                if x is None:break
+                rows.append(flow.orient(x,side))
+            bear=reverse=imb=False
+            if len(rows)>=3:
+                m=[(x[0]+x[1])/2 for x in rows[:3]]
+                bear=m[0]<m[1]-e.eps and m[1]<m[2]-e.eps
+                reverse=m[0]<m[1]-e.eps and m[1]>m[2]+e.eps
+            if len(rows)==5:
+                diffs=[x[2]-x[3] for x in rows]
+                imb=5*diffs[0]<sum(diffs)-e.eps
+            state[t][side]=(bear,reverse,imb)
+    return state
+
+def adjusted(v,side,cap,spot,features,prior,failed,r,margin,recent=(False,False,False)):
     policy=v['quote_rule']
     assert len(prior)<10
     loss=any(x['gain']<0 for x in prior)
@@ -12,7 +35,9 @@ def adjusted(v,side,cap,spot,features,prior,failed,r,margin):
     soft=spot+e.eps<e.cost(cap,1,r)+margin
     if loss and ((policy in ('book','pair') and adverse) or (policy in ('spot','dual') and soft) or (policy=='union' and (soft or adverse))):
         return None
-    cut=0.
+    bear,reverse,imb=recent
+    if loss and ((policy=='fall' and bear) or (policy=='bounce' and reverse)):return None
+    cut=v['delta'] if policy=='drift' and imb or policy=='lateflow' and loss and imb else 0.
     if policy in ('one','deeper','frozen'):cut=v['delta']
     if (policy=='rich' and cap>=v['pivot']) or (loss and policy=='post') or (loss and policy=='weak' and adverse) or (loss and policy=='cautious' and soft):cut=v['delta']
     bound=round(cap-cut,6)
@@ -101,5 +126,12 @@ def verify(p,r,a):
     guard={**v,'quote_rule':'book'}
     assert adjusted(guard,'up',.89,.75,feat,[],{},.05,.02)==.89
     assert adjusted(guard,'up',.89,.75,feat,[{'gain':-3}],{},.05,.02) is None
+    seq=[fr(t+i*U,ask,.84) for i,ask in enumerate([.84,.86,.85,.83,.82])]
+    seq[-1][1][4]=90.
+    both=tape(seq);last=seq[-1][0]
+    assert both[t+2*U]['up']==(False,True,False) and both[last]['up']==(True,False,True)
+    assert both[last]['down']==(False,False,False)
+    assert tape(seq[:3])[t+2*U]==both[t+2*U]
+    assert tape(seq[:3]+seq[4:])[last]['up']==(False,False,False)
     return True
 

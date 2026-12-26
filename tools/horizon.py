@@ -18,7 +18,8 @@ def annotations(frames,en,p):
                 seen.add(side)
                 if cap>=p['rich']:outside.add(side)
         before[t]=set(seen)
-    return prev,ft,hist
+    import terms
+    return prev,ft,hist,terms.tape(frames)
 
 class Account(f.Ledger):
     def propose(self,frames):
@@ -40,7 +41,7 @@ class Account(f.Ledger):
         if block:self.declined=True;return None
         return pick
     def replay(self,row,frames,obs,public):
-        prev,ft,self.hist=obs
+        prev,ft,self.hist,self.context=obs
         self.book(row,frames,prev,public,ft)
         if self.tags[-1] in ('positive','negative'):
             tr=self.pref[-1]
