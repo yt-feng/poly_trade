@@ -128,7 +128,7 @@ def tick_records(db,files,market,stats):
         snapshots=resets[st]
         # Each search is strictly bounded by the corresponding exchange and receive clocks.
         slots=set()
-        for sec in range(245,286,5):
+        for sec in range(245,286):
             t=st*1000+sec*1000
             i=int(np.searchsorted(r,t,'right'))-1
             if i>=0:slots.add(i)

@@ -17,11 +17,18 @@ class Track(e.Ledger):
         if self.lock:return 'unresolved'
         if self.stop and len(self.pref)>=self.p['n']:return 'stopped'
         if not frames:return 'no_frame'
+        if self.v['cadence']!='fast' and not any((row[1]-f[0])%(self.p['step']*U)==0 for f in frames):return 'no_frame' 
         p=self.p; v=self.v
         wait=-1;tries=0;last='no_signal'
         for frame in frames:
             t,b,f,arr=frame
             if t<=wait:continue
+            grid=(row[1]-t)%(p['step']*U)==0
+            if v['cadence']=='normal' and not grid:continue
+            if v['cadence']=='again' and not tries and not grid:continue
+            if v.get('cooldown') and self.pref and t>self.release and self.pref[-1]['gain']<0 and t<self.release+v['cooldown']*U:
+                last='cooldown'
+                continue
             picked=self.propose([frame])
             if not picked:continue
             _,s,_,cap,_,_=picked
@@ -58,6 +65,9 @@ class Track(e.Ledger):
                 if 'ceiling' in v:assert tr['q']<=v['ceiling']
                 if tries>1 and 'recheck' in v:assert w>v['recheck']
                 tr.update(try_n=tries,spot=round(w,6),boundary=alternative)
+                if v['cadence']=='normal' or (v['cadence']=='again' and tries==1):assert grid
+                if v.get('cooldown') and len(self.pref)>=2 and self.pref[-2]['gain']<0:assert t>=self.pref[-2]['release_us']+v['cooldown']*U
+                assert tr['debit']<=(tr['after']-tr['gain'])*p['fraction']+.00001
                 if tries>1:self.events['recovered']+=1
                 return last
             if not v.get('retry'):return last
@@ -102,7 +112,7 @@ def replay(root,source,p,stats):
     import milli
     trades={};obs={};runs={}
     begin=milli.epoch(p['days'][0])*U
-    for name in ('anchor','rolling','delayed','anchor2','native'):
+    for name in ('anchor','rolling','delayed'):
         obs[name]=Counter()
         runs[name]={}
         for offset in ([0,12,24] if name=='anchor' else [0]):
@@ -114,8 +124,9 @@ def replay(root,source,p,stats):
         st,en,w,rec,book,spots,feeds=item
         assert st==begin+i*300*U and en==st+300*U
         for name,seq in feeds.items():
+            if name not in runs:continue
             row=(st,en,w,rec,book,spots,seq)
-            frames=e.frames(row,p)
+            frames=e.frames(row,{**p,'step':1})
             o=obs[name];o['markets']+=1;o['before48' if i<576 else 'after48']+=int(bool(frames))
             o['labels']+=int(w in ('up','down'));o['book']+=int(bool(book));o['valid']+=int(bool(frames));o['frames']+=len(frames)
             for offset,group in runs[name].items():
