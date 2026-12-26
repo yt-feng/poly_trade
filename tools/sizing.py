@@ -24,6 +24,9 @@ def credit(v,prev,q):
     return M*max(0,bonus-1)
 def fits(v,r,cap,prev,t,origin):
     used=sum(units(x['debit']) for x in prev)
+    if v.get('allocation')=='equal' and eligible(prev):
+        expected=used+units(e.cost(cap,6,r))+(9-len(prev))*debit(cap,r)
+        if expected>=45000000+credit(v,prev,6):return False
     return used+units(e.cost(cap,6,r))<ceiling(v,r,len(prev)+1,t,origin)+credit(v,prev,6)
 def liquid(v,r,prior,raw,top):
     mode=v.get('room')
@@ -96,7 +99,7 @@ def choose(v,r,cap,prev,t,origin,info=False,q=5):
     new=liquid(v,r,prev,cap,new)
     mode=v.get('allocation')
     if mode and eligible(prev):
-        lim=limit(mode,k,used)
+        lim=limit(mode,k,used-credit(v,prev,5))
         if debit(new,r)>=lim:
             if mode=='skip':return None
             new=min(new,max_tick(r,lim))

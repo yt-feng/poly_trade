@@ -44,10 +44,14 @@ def path(z,off):
         check=money(check+t['gain'])
         assert abs(t['after']-check)<.00001 and t['debit']<=(t['after']-t['gain'])*.60+e.eps
         prev=x[i-i%10:i]
-        if s.eligible(prev) and v.get('allocation'):
+        active=v.get('allocation')
+        if v.get('phase'):active='equal' if (i<10)==(v['phase']=='initial') else None
+        if s.eligible(prev) and active:
             five=s.debit(t['cap'],t['rate'])
-            if v['allocation']=='equal':
-                assert sum(s.units(y['debit']) for y in prev)+(10-len(prev))*five<45000000
+            if active=='equal':
+                used=sum(s.units(y['debit']) for y in prev)
+                assert used+(10-len(prev))*five<45000000+s.credit(v,prev,5)
+                assert used+s.units(e.cost(t['cap'],t['q'],t['rate']))+(9-len(prev))*five<45000000+s.credit(v,prev,t['q'])
             else:assert five<4500000
     hold=int(bool(z.lock and z.lock['t']*U<=z.at+48*3600*U))
     end=z.totals(72) if not off else None
@@ -108,7 +112,7 @@ def one(tag):
     rows=panels[tag]['rows'];begin=rows[0][0]
     assert len(rows)==864
     vv={(g,j):run_variant(p,g,j) for g in p['groups'] for j in range(18)}
-    ac={(g,j,o):rec.Ledger(p,v,begin+o*3600*U) for (g,j),v in vv.items() for o in p['offsets']}
+    ac={(g,j,o):rec.Ledger(p,dict(v),begin+o*3600*U) for (g,j),v in vv.items() for o in p['offsets']}
     slots={i:[z for (g,j,o),z in ac.items() if o<=i and (not o or i<o+48)] for i in range(72)}
     for z in ac.values():
         z.stats_on=False;prior(z)
@@ -127,24 +131,15 @@ def one(tag):
         public={t:pr for t,b,v,arr,pr in src}
         lag=1+hashlib.sha256(str(st//U).encode('ascii')).digest()[0]%2
         lags=[None,1,2,1+((st//(300*U)+3)%2),1+((st//(300*U)+4)%2),lag,3-lag]
-        cache={}
         for z in slots[i//12]:
             if z.lock:continue
-            ll=lags[z.v['clock']]
-            # Cache only current-slot transitions at identical timestamps and identical executed histories.
-            k=(z.key,ll,z.policy,z.cross,z.digest,z.cash,z.release)
-            if k in cache:
-                reused+=1
-                z.cash,z.release,z.lock,tr=cache[k]
-                if tr is not None:
-                    z.pref.append(tr);z.pnl.append(tr['gain']);prior(z)
-                continue
-            n=len(z.pref)
+            phase=z.v.get('phase')
+            if phase:
+                z.v['allocation']='equal' if (len(z.pref)<10)==(phase=='initial') else None
             z.replay((st,en,w,r),seq,obs,public)
-            assert z.lag==ll
-            if len(z.pref)>n:prior(z)
-            cache[k]=(z.cash,z.release,z.lock,z.pref[-1] if len(z.pref)>n else None)
+            assert z.lag==lags[z.v['clock']]
     table={};logs={};out=defaultdict(Counter);unique=defaultdict(set);cmp=defaultdict(Counter)
+    examples=[]
     for (g,j,o),z in ac.items():
         table.setdefault(g,{})[str(j)+'_'+str(o)]=path(z,o)
         if g=='base':stage(a.settled(z,48)[:10],out,unique)
@@ -156,12 +151,19 @@ def one(tag):
             for o in p['offsets']:
                 ix=str(j)+'_'+str(o)
                 x=table[l][ix];y=table[r][ix]
-                if r=='carry' or k=='step-both':
+                if k=='base-suffix' or k=='equal-initial':
                     assert [x[t] for t in ['f','n','l1','l2']]==[y[t] for t in ['f','n','l1','l2']]
-                compare(ac[l,j,o],ac[r,j,o],x,y,cmp[k],k not in ('base-scale','step-scaled'))
+                compare(ac[l,j,o],ac[r,j,o],x,y,cmp[k],True)
+                if k in ('base-equal','scale-variable') and x['ok']!=y['ok']:
+                    w,v=[a.settled(ac[g,j,o],48)[:10] for g in [l,r]]
+                    pos=0
+                    while pos<min(len(w),len(v)) and a.trade(w[pos])==a.trade(v[pos]):pos+=1
+                    assert pos<10 and s.eligible(w[:pos])
+                    def brief(t):return [t['start']//U,t['t'],t['cap'],t['price'],t['q'],t['gain'],t['after']]
+                    examples.append([k,j,o,x['ok'],pos,w[pos-1]['after'],[brief(t) for t in w[pos:]],[brief(t) for t in v[pos:]]])
     for key,q in out.items():
         q['mkts']=len(unique[key]);q['bad']=len(unique[key+'_bad'])
-    return tag,table,logs,dict(out),dict(cmp),[skipped,reused]
+    return tag,table,logs,dict(out),dict(cmp),[skipped,reused,examples]
 
 def stats(rows,offsets):
     n=len(rows)
@@ -205,6 +207,12 @@ def execute(panels,p):
             for key,q in cnt.items():comp[key].update(q)
     del _data
     slots={**{t:[t] for t in tags},'all':tags,'recent':tags[7:],'exclude':[t for t in tags if t!='dec10'],**{'omit_'+t:[v for v in tags if v!=t] for t in tags}}
+    strata={}
+    for f,indices in [('raw',range(6)),('pad',range(6,12)),('full',range(12,18))]+[('clock'+str(j+1),range(j,18,6)) for j in range(6)]:
+        strata[f]={}
+        for g in p['groups']:
+            rows=[d[t][g][str(j)+'_'+str(o)] for t in tags for o in p['offsets'] for j in indices]
+            strata[f][g]=dict(n=len(rows),ok=sum(x['ok'] for x in rows),ten=sum(x['n']==10 for x in rows),both=sum(x['both'] for x in rows),free=money(mean(x['f'] for x in rows)))
     result={};pairs={}
     for k,scope in slots.items():
         blocks={g:[d[t][g][str(j)+'_'+str(o)] for t in scope for o in p['offsets'] for j in range(18)] for g in p['groups']}
@@ -220,5 +228,5 @@ def execute(panels,p):
             pairs[k][name]=dict(added=changes(lambda b,c:c['ok'] and not b['ok']),lost=changes(lambda b,c:b['ok'] and not c['ok']),up=up,down=down,
                 faster=changes(lambda b,c:b['n']==c['n']==10 and b['hr']>c['hr']),slower=changes(lambda b,c:b['n']==c['n']==10 and b['hr']<c['hr']),
                 restore=changes(lambda b,c:b['cash']<=10<c['cash']),reduce=changes(lambda b,c:c['cash']<=10<b['cash']))
-    return dict(blocks=d,logs=logs,summary=result,contrasts=pairs,stages=dict(stage_sums),byday=daystage,changed=dict(comp),audit=audit,matched_prefix=True,tags=tags)
+    return dict(blocks=d,strata=strata,logs=logs,summary=result,contrasts=pairs,stages=dict(stage_sums),byday=daystage,changed=dict(comp),audit=audit,matched_prefix=True,tags=tags)
 
