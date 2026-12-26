@@ -102,9 +102,9 @@ def desc(acc,o):
         hit=len(acc.blocked),late=sum(x[0]==len(ten) and not z['pending'] for x in acc.blocked),
         pct=sum(x[0]==len(ten) and x[2] and not z['pending'] for x in acc.blocked),rule=acc.policy_blocked)
     z['why']='ok' if z['ok'] else 'many' if z['n']==10 and second else 'one' if z['n']==10 else 'open' if z['pending'] else 'percent' if z['pct'] else 'cash' if z['late'] else 'other'
-    if acc.v.get('debits')=='prefix':assert z['why']!='one'
+    if acc.v.get('debits')=='prefix' and acc.v.get('size_rule')!='average':assert z['why']!='one'
     if acc.v.get('rule')=='all8' and z['n']==10 and z['wins']>=8:assert z['ok']
-    if acc.v.get('sizing'):
+    if acc.v.get('sizing') and not acc.v.get('size_rule'):
         z['cut']=sum(t['cap']+e.eps<t['accounting'][0] for t in ten)
         z['over']=sum(t['accounting'][1]+t['accounting'][4]>=4500000*j for j,t in enumerate(ten,1))
         z['used']=sum(t['accounting'][1]+a.units(t['debit'])>=4500000*j for j,t in enumerate(ten,1))
@@ -118,6 +118,11 @@ def summary(d,p):
             y=[d[t][v['reference']][str(o)] for t in tags0 for o in off]
             bad=[z for z in x if z['l1']]
             q=stats[k][field]
+            ups=[row for row in x if row.get('extra',0)]
+            q.update(sized=len(ups),shares=sum(z['extra'] for z in ups),sizedok=sum(z['ok'] for z in ups),
+                delta=a.money(sum(z['free']-b['free'] for z,b in zip(x,y))),
+                increased=sum(z['free']>b['free'] for z,b in zip(x,y)),
+                decreased=sum(z['free']<b['free'] for z,b in zip(x,y)))
             q.update(why=dict(Counter(z['why'] for z in x)),first=len(bad),second=sum(bool(z['l2']) for z in bad),
                 early=sum(z['l1']==1 for z in bad),resumed=sum(z['n']>z['l1'] for z in bad),
                 chance=sum(z['l1']<10 for z in bad),b1low=sum(z['b1']<7.5 for z in bad),b2low=sum(z['l2'] and z['b2']<5 for z in bad),
@@ -153,7 +158,7 @@ def one_block(tag):
         trades[tag]={};trace[tag]={};reasons[tag]={};miss[tag]={}
         for k in p['record']:
             z=accounts[k,0]
-            trades[tag][k]=[a.trade(t)+t['pre']+[t['orig'],int(t['retry_true']),t['failed_cap'],t.get('evidence_price',t['price'])]+t['accounting'] for t in z.pref[:10]]
+            trades[tag][k]=[a.trade(t)+t['pre']+[t['orig'],int(t['retry_true']),t['failed_cap'],t.get('evidence_price',t['price'])]+t['accounting']+[t['q']] for t in z.pref[:10]]
             trace[tag][k]=[p['codes'].index(mark) for mark in z.tags]
             reasons[tag][k]=dict(Counter(z.tags[:576]))
             miss[tag][k]=z.blocked[:4]

@@ -69,11 +69,15 @@ class Ledger(h.Account):
         if self.screened:self.events['debits']+=1
         if self.tags[-1] in ('positive','negative'):
             tr=self.pref[-1];tr['lag']=self.lag
-            assert tr['q']==5 and tr['price']<=tr['cap']+e.eps
+            assert 5<=tr['q']<=self.v.get('ceiling',5) and tr['price']<=tr['cap']+e.eps
             if self.v['mode']!='quote':
                 assert tr['support'] and proof(tr,public,self.lag,self.v['mode'])
             if self.v.get('debits') and len(self.pref)%10==0:
-                assert sum(units(t['debit']) for t in self.pref[-10:])<45000000
+                import sizing
+                chunk=self.pref[-10:]
+                assert sum(units(t['debit']) for t in chunk)<45000000+sizing.credit(self.v,chunk[:-1],chunk[-1]['q'])
+                if self.v.get('size_rule')!='average' and sum(t['gain']<0 for t in chunk)<=1:
+                    assert sum(units(t['gain']) for t in chunk)>0
         if len(self.tags)==576:self.screen48=self.events['debits']
     def market(self,row,frames):
         mode=self.v['mode']
@@ -139,14 +143,17 @@ def describe(acc,off):
     final=acc.totals(48 if off else 72);h48=acc.totals(48)
     free=ten[-1]['after'] if n==10 else h48['free']
     cost=money(sum(t['debit'] for t in ten));wins=sum(t['gain']>0 for t in ten)
-    assert abs((10+5*wins-cost)-(ten[-1]['after'] if n else 10))<1e-5
+    receipt=sum(t['q'] for t in ten if t['gain']>0)
+    assert abs((10+receipt-cost)-(ten[-1]['after'] if n else 10))<1e-5
     ok=n==10 and free>10
-    if n==10 and wins==9:assert ok==(cost<45)
+    if n==10 and wins==9:assert ok==(cost<receipt)
     row=dict(n=n,wins=wins,cost=cost,free=free,pending=0 if n==10 else h48['pending'],ok=ok,
         hours=first['hours'] if first else None,first=first['after'] if first else None,
         robust=bool(ok and free-max([0]+[t['gain'] for t in ten])>10+1e-7),
         h48=[h48['n'],h48['free']],end=[final['n'],final['free'],final['pending']],
         excluded=acc.tags[:576].count('unconfirmed'),screen=acc.screen48,lock=bool(acc.lock))
+    if acc.v.get('size_rule'):
+        row.update(extra=sum(t['q']-5 for t in ten),payout=receipt)
     if not off:
         seq=[done[j:j+10] for j in range(10,len(done)-9,10)]
         row.update(after_n=max(0,len(done)-10),after_net=money(sum(t['gain'] for t in done[10:])),
@@ -162,7 +169,7 @@ def link(a,b,allrows):
         k='new' if not x else 'gone' if not y else 'switched' if x['side']!=y['side'] else 'same' if x['t']==y['t'] else 'shifted'
         q[k]+=1;q[k+'_net']+=(y['gain'] if y else 0)-(x['gain'] if x else 0)
     for i,row in enumerate(allrows):
-        q['pending_delta']+=(1 if i==0 else -1)*(10+5*row['wins']-row['cost']-row['free'])
+        q['pending_delta']+=(1 if i==0 else -1)*(10+row.get('payout',5*row['wins'])-row['cost']-row['free'])
     q['change']=allrows[1]['free']-allrows[0]['free']
     assert abs(q['change']-q['pending_delta']-sum(q[k+'_net'] for k in ['new','gone','switched','same','shifted']))<.00002
     q['gained']=int(allrows[1]['ok'] and not allrows[0]['ok']);q['lost']=int(allrows[0]['ok'] and not allrows[1]['ok'])

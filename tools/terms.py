@@ -176,5 +176,17 @@ def verify(p,r,a):
         assert not play(v,[fr(t,.91,.83,down)],.85,down).pref
         pos=play(v,[fr(t,.91,.83,down)],.84,down).pref[0]
         assert pos['cap']==pos['price']==.89 and pos['evidence_price']==.84
+    for rule in ('average','single'):
+        v={**p['runs']['cool1'],'sizing':True,'scale':.5,'ceiling':6,'size_rule':rule}
+        for bal in (10.,11.99,12.,13.):
+            for top in (.7,.84):
+                for volume in (5,6):
+                    acc=r.Ledger(p,v,st);acc.cash=bal;acc.stats_on=True
+                    f=fr(t,top,.68)
+                    acc.replay((st,en,'up',en+900*U),[f],a.h.annotations([f],en,p),{t:{'1':[[.69,volume]]}})
+                    count=6 if bal>=12 and (top==.7 or rule=='average') else 5
+                    if volume>=count:
+                        assert acc.pref[0]['q']==count and acc.pref[0]['after']==round(bal+count-e.cost(.69,count,.05),6)
+                    else:assert not acc.pref and acc.cash==bal
     return True
 

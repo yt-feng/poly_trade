@@ -56,6 +56,12 @@ class Track(e.Ledger):
                 continue
             if 'ceiling' in v and t>self.release:
                 self.p['scale']=min(v['scale'],v['ceiling']/self.cash) if self.cash>0 else 0
+                if v.get('size_rule') and self.p['scale']*self.cash+e.eps>=6:
+                    import sizing
+                    k=len(self.pref)%10
+                    prev=self.pref[-k:] if k else []
+                    origin=self.pref[-1-k]['release_us'] if len(self.pref)>k else self.at
+                    if not sizing.fits(v,self.r,cap,prev,t,origin):self.p['scale']=0
             if v.get('cross') and self.lag in arr:
                 z=list(arr[self.lag])
                 ask,_=e.offer(z,s)
