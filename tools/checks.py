@@ -182,6 +182,8 @@ class Track(e.Ledger):
                 if not v.get('scale'):
                     assert code!='inside' and (last=='price')==('inside' not in code)
                 elif code=='inside':code='six_thin'
+                if hasattr(self,'attempts') and row[0] not in self.attempts:
+                    self.attempts[row[0]]=[(t,s,cap,arr[self.lag][0],last),None]
                 rejected.append((s,last,code,clock_done))
                 if observe:
                     self.retry_stats['failures']+=1

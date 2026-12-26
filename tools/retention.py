@@ -29,6 +29,8 @@ def allow(name,f):
     if name=='stop':return False
     if name=='all':return f[4]
     if not f[0]:return True
+    if name=='bar':return f[4]
+    if name in ('single','whole'):return f[5] is None or f[2] or f[3]
     if name=='floor':return False
     return f[{'spot':1,'log':2,'history':3,'joint':4}[name]]
 

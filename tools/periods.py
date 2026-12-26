@@ -1,7 +1,7 @@
 """Offline account-level validation. Sealed aggregate and path diagnostics."""
 from collections import Counter,defaultdict
 from statistics import mean,median
-import os,multiprocessing,hashlib,stratify,retention
+import os,multiprocessing,hashlib,stratify,retention,matched
 import engine as e, recovery as rec, arrival as a, sizing as s, horizon as h
 U=e.U
 money=a.money
@@ -117,7 +117,7 @@ def one(tag):
     ac={(g,j,o):rec.Ledger(p,dict(v),begin+o*3600*U) for (g,j),v in vv.items() for o in p['offsets']}
     slots={i:[z for (g,j,o),z in ac.items() if o<=i and (not o or i<o+48)] for i in range(72)}
     for z in ac.values():
-        z.stats_on=False;prior(z)
+        z.stats_on=False;z.attempts={};prior(z)
         z.key=(z.at,z.v['scale'],z.v.get('charge_pad'),z.v.get('mode'),z.v.get('ack_time'))
         assert not z.v.get('hold') and not z.v.get('snapshot_gate')
     probe=e.Ledger(p,'primary',begin)
@@ -142,7 +142,8 @@ def one(tag):
             k=(z.key,ll,z.policy,z.screen,z.cross,z.digest,z.cash,z.release)
             if k in cache:
                 reused+=1
-                z.cash,z.release,z.lock,tr=cache[k]
+                z.cash,z.release,z.lock,tr,attempt=cache[k]
+                if attempt:z.attempts[st]=attempt
                 if tr is not None:
                     z.pref.append(tr);z.pnl.append(tr['gain']);prior(z)
                 continue
@@ -150,7 +151,8 @@ def one(tag):
             z.replay((st,en,w,r),seq,obs,public)
             assert z.lag==ll
             if len(z.pref)>n:prior(z)
-            cache[k]=(z.cash,z.release,z.lock,z.pref[-1] if len(z.pref)>n else None)
+            if st in z.attempts:z.attempts[st][1]=z.tags[-1]
+            cache[k]=(z.cash,z.release,z.lock,z.pref[-1] if len(z.pref)>n else None,z.attempts.get(st))
     table={};logs={};out=defaultdict(Counter);unique=defaultdict(set);cmp=defaultdict(Counter)
     examples=[]
     for (g,j,o),z in ac.items():
@@ -167,7 +169,7 @@ def one(tag):
                 if p['groups'][r].get('subsequent'):
                     assert [x[t] for t in ['f','n','l1','l2']]==[y[t] for t in ['f','n','l1','l2']]
                 compare(ac[l,j,o],ac[r,j,o],x,y,cmp[k],False)
-    detail=retention.examine(ac,table,p)
+    detail=matched.examine(ac,table,p)
     for key,q in out.items():
         q['mkts']=len(unique[key]);q['bad']=len(unique[key+'_bad'])
     return tag,table,logs,dict(out),dict(cmp),[skipped,reused,detail]
@@ -212,7 +214,7 @@ def execute(panels,p):
             d[t]=table;logs[t]=tx;audit[t]=info;daystage[t]=st
             for key,q in st.items():stage_sums[key].update(q)
             for key,q in cnt.items():comp[key].update(q)
-    analysis=retention.aggregate({t:item.pop() for t,item in audit.items()},p)
+    analysis=matched.aggregate({t:item.pop() for t,item in audit.items()},p)
     del _data
     slots={**{t:[t] for t in tags},'all':tags,'recent':tags[7:],'exclude':[t for t in tags if t!='dec10'],**{'omit_'+t:[v for v in tags if v!=t] for t in tags}}
     strata={}
