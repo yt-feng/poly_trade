@@ -65,7 +65,7 @@ def run(stage):
                 assert {k:n for k,n in zip(fields,profile[key]) if n!=''}==row
     result['columns']=fields
     doc=dict(checks=pre,version=1,source=cfg['source'],run=os.environ['GITHUB_RUN_ID'],commit=cfg['commit'],config=digest,
-      result={'quote':result},live_orders_enabled=False,actual_fills=0,verified_canary_fills=0)
+      result={'retry':result},live_orders_enabled=False,actual_fills=0,verified_canary_fills=0)
     out=Path('sealed-delivery')
     out.mkdir(mode=0o700)
     vault.write_new(out/'part-0000.vault',vault.seal(vault.canonical(doc),recipient,rid))

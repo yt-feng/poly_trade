@@ -68,6 +68,37 @@ def debug_next(self,tr):
     return info
 
 
+def explain(self,row):
+    if not self.first_reject:return
+    code,nloss=self.first_reject
+    bank=self.retry_stats
+    def count_key(name,value=1):
+        bank['seen_'+name]+=value
+        bank['recovery_'+code+'_'+name]+=value
+        bank['stage'+str(nloss)+'_'+name]+=value
+    count_key('all')
+    last=self.tags[-1]
+    if last not in ('positive','negative'):
+        count_key('unseen' if last=='unconfirmed' else 'other')
+        return
+    tr=self.pref[-1]
+    assert tr['first_error']==code
+    if tr['release_us']>self.at+48*3600*U:
+        count_key('pending')
+        return
+    count_key('fill')
+    count_key('win',int(tr['gain']>0))
+    count_key('gain',tr['gain'])
+    count_key('same',tr['repeated'])
+    count_key('bad2',int(nloss==1 and tr['gain']<0))
+    count_key('fresh',tr['refresh'])
+    count_key('fits',tr['inside'])
+    count_key('both',tr['refresh']*tr['inside'])
+    count_key('seconds',tr['since_ack']/U)
+    count_key('debit',tr['debit'])
+    self.retry_ids.append((row[0],code,nloss,tr['gain']>0))
+
+
 class Ledger(a.Ledger):
     def __init__(self,p,v,start):
         super().__init__(p,v,start)
@@ -125,7 +156,9 @@ class Ledger(a.Ledger):
         self.cash_miss=[n,loss,int(e.cost(cap,5,self.r)<=self.cash+e.eps),t//U,a.money(self.cash),a.money(e.cost(cap,5,self.r))]
     def replay(self,row,frames,obs,public):
         self.denied=set();self.seen_attempt=False;self.cash_miss=None;self.skipped=False
+        self.first_reject=None
         super().replay(row,frames,obs,public)
+        explain(self,row)
         if self.cash_miss and self.tags[-1] not in ('positive','negative','unknown'):self.blocked.append(self.cash_miss)
         if self.skipped and len(self.tags)<=576:self.policy_blocked+=1
         if self.tags[-1] not in ('positive','negative'):return
@@ -195,83 +228,62 @@ def summary(d,p):
 def audit_room(a,accounts,d,p):
     stats={}
     cuts=[]
-    for name in p['room_profiles']:
+    for name in ['clip']+p['room_profiles']:
         total=Counter();unique=defaultdict(set)
         for k in p['sets'][name+'18']:
             ref=p['runs'][k]['reference']
             for off in p['offsets']:
+                acc=accounts[k,off]
                 l,r=[a.settled(accounts[key,off],48)[:10] for key in (ref,k)]
                 x,y=d[ref][str(off)],d[k][str(off)]
-                z=[t for t in r if t.get('cash_cut')]
-                if name in ('twice',):assert x['l2']==y['l2']
-                if name!='liquidguard':assert x['l1']==y['l1']
-                assert x['l1']==y['l1']
+                total['n']+=1
+                total['old6path']+=int(any(t['q']==6 for t in l))
+                total['size6path']+=int(any(t['q']==6 for t in r))
+                total['size6']+=sum(t['q']==6 for t in r)
+                total['old6']+=sum(t['q']==6 for t in l)
+                if name in ('clip','refresh'):
+                    total.update(acc.retry_stats)
+                    for st,code,nloss,win in acc.retry_ids:
+                        for grp in ('seen','recovery_'+code,'stage'+str(nloss)):
+                            unique[grp+'_unique'].add(st)
+                            if not win:unique[grp+'_lost'].add(st)
+                else:
+                    for col in ('failures','markets','skip_seconds','seen_fill','seen_win','seen_gain','seen_bad2','seen_all'):
+                        total[col]+=acc.retry_stats[col]
+                assert sum(bool(t['rejects']) for t in r)==acc.retry_stats['seen_fill']
+                if name=='clip':continue
                 j=0
                 while j<min(len(l),len(r)) and a.trade(l[j])==a.trade(r[j]):j+=1
                 diff=len(l)!=len(r) or j<len(r)
-                if diff:assert j and any(t['gain']<0 for t in l[:j])
-                seen=0
-                for t in r:
-                    if seen==1:
-                        mark=t['post']
-                        for lab in ['post']+(['fast'] if mark[2] else [])+(['cash'] if t.get('cash_cut') else []):
-                            if lab=='fast':
-                                m=p['runs'][k].get('unlock')
-                                assert m and (m=='both' or (m=='follow')==(mark[2]==1))
-                                total['same_side']+=int(mark[2]==1)
-                            unique[lab].add(t['start'])
-                            total[lab+'_n']+=1
-                            total[lab+'_win']+=int(t['gain']>0)
-                            total[lab+'_gain']+=t['gain']
-                            for idx in (0,1):
-                                if mark[idx]!=None:
-                                    key=lab+str(idx)
-                                    total[key+'_n']+=1
-                                    total[key+'_mark']+=mark[idx]
-                                    total[key+'_neg']+=int(mark[idx]<0)
-                    seen+=t['gain']<0
-                fast=any(t['post'][2] for t in r)
-                if fast:
-                    total['fast_pass']+=int(y['ok'])
-                    total['fast_orig']+=int(x['ok'])
-                    total['fast_before_second']+=int(x['l2']>0)
-                    total['fast_second']+=int(y['l2']>0)
-                if name=='first' and r and not y['l1']:assert not z
-                if diff and name in ('turn','follow','both') and not fast:total['changed_without_early']+=1
-                if x['ok']!=y['ok']:
-                    cuts.append([k,off,int(y['ok']),j,len(l),len(r),x['free'],y['free'],int(fast),int(bool(z))])
-
-                for t in z:
-                    assert t['q']==5 and t['cash_cut']>t['cap'] and t['price']<=t['cap']+e.eps
-                total['n']+=1
+                old=j<len(l) and l[j]['rejects']>0
+                earlier=sum(q['gain']<0 for q in l[:j])
+                if name=='postonly' and diff:assert earlier==1
                 total['distinct_path']+=int(diff)
-                total['with_fill']+=int(bool(z))
-                total['fills']+=len(z)
-                total['winner']+=sum(t['gain']>0 for t in z)
-                total['net']+=sum(t['gain'] for t in z)
-                total['size6']+=sum(t['q']==6 for t in r)
-                total['size6path']+=int(any(t['q']==6 for t in r))
-                total['old6']+=sum(t['q']==6 for t in l)
-                total['old6path']+=int(any(t['q']==6 for t in l))
-                if diff:
-                    direct=j<len(r) and bool(r[j].get('cash_cut'))
-                    label='direct' if direct else 'indirect'
-                    total[label]+=1
-                    total[label+'_ok']+=int(y['ok'])-int(x['ok'])
-                    total[label+'_faster']+=int(y['n']==len(l)==10 and y['hours']<x['hours'])
-                    total[label+'_cash']+=y['free']-x['free']
                 total['ten_now']+=int(y['n']==10 and x['n']<10)
                 total['ten_now_ok']+=int(y['ok'] and x['n']<10)
                 total['ten_no']+=int(y['n']<10 and x['n']==10)
-                total['alive']+=int(y['ok'] and x['why'] in ('percent','cash'))
-                total['stalled']+=int(y['why'] in ('percent','cash'))
-                total['old_stalled']+=int(x['why'] in ('percent','cash'))
-                total['cash_low']+=int(y['free']<5)
-                total['old_low']+=int(x['free']<5)
-        for name0,values in unique.items():total[name0+'_markets']=len(values)
+                total['old_retry_changed']+=int(old)
+                total['after_one']+=int(diff and earlier==1)
+                total['after_one_delta']+=(int(y['ok'])-int(x['ok']))*int(earlier==1)
+                if x['ok']!=y['ok']:
+                    assert diff
+                    def point(z):
+                        if j==len(z):return None
+                        t=z[j]
+                        return [t['start']//U,t['t'],t['side'],t['price'],t['gain'],t['after'],t['release_us']//U,t['first_error'],t['rejects']]
+                    detail=[point(l),point(r)] if name in ('refresh','postonly') and off==0 else []
+                    cuts.append([k,off,int(y['ok']),j,len(l),len(r),x['free'],y['free'],int(old),earlier,detail])
+        for key,val in unique.items():total[key]=len(val)
+        assert total['markets']==total['seen_all']
+        if name=='disable':assert not total['seen_fill']
+        if name=='refresh':assert total['seen_both']==total['seen_fill']
+        if name in ('clip','refresh'):
+            assert total['seen_all']==sum(total['seen_'+k] for k in ('other','unseen','pending','fill'))
+            assert total['failures']==sum(total[z] for z in ['outside','outside_thin','buffer','buffer_thin','inside_thin'])
         stats[name]=a.clean(total)
     stats['swaps']=cuts
     return stats
+
 
 def one_block(tag):
         import waiting,terms
@@ -297,7 +309,7 @@ def one_block(tag):
         trades[tag]={};trace[tag]={};reasons[tag]={};miss[tag]={}
         for k in p['record']:
             z=accounts[k,0]
-            trades[tag][k]=[a.trade(t)+t['pre']+[t['orig'],int(t['retry_true']),t['failed_cap'],t.get('evidence_price',t['price'])]+t['accounting']+[t['q'],t['drops'],list(map(int,t['signals'])),t.get('cash_cut'),*t['post']] for t in z.pref[:10]]
+            trades[tag][k]=[a.trade(t)+t['pre']+[t['orig'],int(t['retry_true']),t['failed_cap'],t.get('evidence_price',t['price'])]+t['accounting']+[t['q'],t['drops'],list(map(int,t['signals'])),t.get('cash_cut'),*t['post'],t['rejects'],t['first_error'],t['prior_error'],t['repeated'],t['since_ack'],t['refresh'],t['inside']] for t in z.pref[:10]]
             trace[tag][k]=[p['codes'].index(mark) for mark in z.tags]
             reasons[tag][k]=dict(Counter(z.tags[:576]))
             miss[tag][k]=z.blocked[:4]
@@ -326,7 +338,8 @@ def evaluate(panels,p):
     return dict(cause=cause,effects=effects,byday=byday,blocks=d,summary=summary(d,p),joint=c.joint(d,p['sets']),stages=result,trades=trades,trace=trace,reasons=reasons,miss=miss,matched_prefix=True,guarded=True)
 
 def verify(p):
-    assert verify_unlock() and a.verify(p)
+    import checks
+    assert checks.verify_retry() and verify_unlock() and a.verify(p)
     assert allow('same',10,3.75,0,0,0,.01,50,.95,.72,.05)
     assert not allow('same',10,3.76,0,0,0,.01,50,.95,.72,.05)
     assert allow('same',10,4,9,0,0,.01,50,.95,.72,.05)

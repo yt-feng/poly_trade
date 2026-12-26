@@ -159,7 +159,7 @@ def finish(g,p):
         assert q['new_ten']-q['old_ten']==q['ten_new']-q['ten_lost']
         assert q['old_multi']-q['new_multi']==q['averted']-q['new_second']
         assert q['averted']==q['averted_ok']+q['averted_incomplete']
-        if base=='clip':assert q['same_start']==q['n']
+        if name=='postonly' and base=='clip':assert q['same_start']==q['n']
         for prefix in ('old_','new_'):
             q[prefix+'hours']=q[prefix+'time']/q[prefix+'ten'] if q[prefix+'ten'] else 0
             for label in ('cash','balance'):q[prefix+label]/=q['n']
@@ -177,14 +177,17 @@ def finish(g,p):
     import signals
     import bookstate
     stats={}
-    for name in p['room_profiles']:
+    for name in ['clip']+p['room_profiles']:
         total=Counter()
         for z in g['cause'].values():total.update(z[name])
-        prefix='clipguard' if name=='comboguard' else 'clip'
+        if name=='clip':
+            stats[name]={k:round(v,6) for k,v in total.items()}
+            continue
+        prefix='clipguard' if name=='refreshguard' else 'clip'
         q=g['conditions'][prefix+'-'+name]['total']
-        assert total['n']==q['n']==900 and total['direct_ok']+total['indirect_ok']==q['new_pass']-q['old_pass']
+        assert total['n']==q['n']==900
         assert total['ten_now']-total['ten_no']==q['new_ten']-q['old_ten']
-        assert total['direct']+total['indirect']==total['distinct_path']
+        assert total['distinct_path']>=q['added']+q['lost']
         stats[name]={k:round(v,6) for k,v in total.items()}
     g['audit']=stats
     return g

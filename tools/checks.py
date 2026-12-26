@@ -4,6 +4,27 @@ import math
 import engine as e
 from engine import U
 
+def kind(raw,limit,pad,room,want=5):
+    reason='outside' if raw>limit+e.eps else 'buffer' if raw+pad>limit+e.eps else 'inside'
+    if room+e.eps<want:reason+='_thin'
+    return reason
+
+def admit(mode,new,ok,one):
+    if mode=='postonly' and not one:return True
+    if mode in ('newer','refresh','postonly') and not new:return False
+    if mode in ('within','refresh','postonly') and not ok:return False
+    return True
+
+def verify_retry():
+    assert [kind(px,.82,.01,size) for px,size in [(.83,6),(.83,2),(.82,5),(.82,4),(.81,4),(.81,6)]]==['outside','outside_thin','buffer','buffer_thin','inside_thin','inside']
+    for a in (0,1):
+        for b in (0,1):
+            assert admit('newer',a,b,False)==a and admit('within',a,b,True)==b
+            assert admit('refresh',a,b,False)==(a and b)
+            assert admit('postonly',a,b,False) and admit('postonly',a,b,True)==(a and b)
+    return True
+
+
 class Track(e.Ledger):
     def __init__(self,p,v,start,stop=False):
         super().__init__({**p,**v},'primary',start)
@@ -11,6 +32,7 @@ class Track(e.Ledger):
         if v.get("late"):self.lag=p["slow"]
         self.stop=stop
         self.events=Counter()
+        self.retry_stats=Counter();self.retry_ids=[];self.first_reject=None
         self.tags=[]
         self.closed=None
 
@@ -22,6 +44,8 @@ class Track(e.Ledger):
         if self.v['cadence']!='fast' and not any((row[1]-f[0])%(self.p['step']*U)==0 for f in frames):return 'no_frame' 
         p=self.p; v=self.v
         self.failed_caps={}
+        rejected=[];clock_done=-1
+        observe=len(self.pref)<10 and row[0]<self.at+48*3600*U
         wait=-1;tries=0;last='no_signal'
         for frame in frames:
             t,b,f,arr=frame
@@ -43,6 +67,19 @@ class Track(e.Ledger):
                 prob=score*(1-v.get('shrink',0))+book_p*v.get('shrink',0)
                 if debit<self.cash and prob*math.log1p((q-debit)/self.cash)+(1-prob)*math.log1p(-debit/self.cash)<=0:
                     if not tries:last='growth'
+                    continue
+            if rejected:
+                assert clock_done<t
+                fresh=b[0]>clock_done
+                inside=e.offer(b,s)[0]+p['slip']<=cap+e.eps
+                mode=v.get('retry_mode')
+                one=False
+                if mode=='postonly':
+                    n=len(self.pref)%10
+                    one=bool(n and sum(z['gain']<0 for z in self.pref[-n:])==1)
+                if not admit(mode,fresh,inside,one):
+                    self.declined=True
+                    if observe:self.retry_stats['skip_seconds']+=1
                     continue
             w=f[1] if s=='up' else 1-f[1]
             unit=e.cost(cap,1,self.r)
@@ -108,6 +145,35 @@ class Track(e.Ledger):
             if last in ('price','depth'):
                 assert t<arr[self.lag][0]
                 self.failed_caps[s]=(cap,arr[self.lag][0])
+            if last in ('price','depth'):
+                clock_done=arr[self.lag][0]+U*v.get('ack_time',0)
+                raw,volume=e.offer(arr[self.lag],s)
+                code=kind(raw,cap,p['slip'],volume*p['depth'])
+                if not v.get('scale'):
+                    assert code!='inside' and (last=='price')==('inside' not in code)
+                elif code=='inside':code='six_thin'
+                rejected.append((s,last,code,clock_done))
+                if observe:
+                    self.retry_stats['failures']+=1
+                    self.retry_stats[code]+=1
+                    if len(rejected)==1:
+                        self.retry_stats['markets']+=1
+                        losses=sum(x['gain']<0 for x in self.pref)
+                        self.first_reject=(code,min(2,losses))
+            if last in ('positive','negative'):
+                tr=self.pref[-1]
+                tr['rejects']=len(rejected)
+                tr['prior_error']=rejected[-1][2] if rejected else None
+                tr['first_error']=rejected[0][2] if rejected else None
+                tr['repeated']=int(bool(rejected) and rejected[-1][0]==s)
+                tr['since_ack']=(t-clock_done) if rejected else None
+                tr['refresh']=int(b[0]>clock_done) if rejected else None
+                tr['inside']=int(e.offer(b,s)[0]+p['slip']<=cap+e.eps) if rejected else None
+                if rejected:
+                    assert tr['since_ack']>0
+                    if v.get('retry_mode') in ('no_price','no_depth','disable'):
+                        assert v['retry_mode']!='disable'
+                        assert all(('no_'+x[1])!=v['retry_mode'] for x in rejected)
             if hasattr(self,'assess'):self.assess(row,frame,picked,last)
             if last=='budget':
                 self.events['notional_min' if cap*p['min_qty']+e.eps<self.amt else 'cash_cap']+=1
@@ -128,6 +194,7 @@ class Track(e.Ledger):
                 assert tr['debit']<=(tr['after']-tr['gain'])*p['fraction']+.00001
                 if tries>1:self.events['recovered']+=1
                 return last
+            if last in ('price','depth') and v.get('retry_mode') in ('disable','no_'+last):return last
             if not v.get('retry'):return last
             if last in ('price','depth'):wait=arr[self.lag][0]+U*v.get('ack_time',0)
             elif last in ('thin','budget','pending'):wait=t
