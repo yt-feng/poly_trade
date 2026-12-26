@@ -1,575 +1,183 @@
-"""Offline, event-time quote diagnostics. No network, trading or output calls."""
-from collections import Counter
-from math import floor, isfinite
-from itertools import groupby
-import json
+"""Offline comparison of time-weighted forecasts. PMData historical observations only."""
+import bisect,collections,math,statistics
+from extract import days
+U=10**6
+eps=1e-8
+def obs(feed,t,upto,p):
+    i=bisect.bisect_right(feed,(t,math.inf,math.inf))
+    seq={}
+    for rec,clock,value in feed[:i]:
+        if clock<=upto and clock>0 and value>0 and math.isfinite(value):
+            seq[clock]=value
+    return seq
 
-S = 10**6
-SIDES = ("up", "down")
-CODES = {
-    "-": "no_book", "=": "tie", "p": "outside_band", "s": "not_stable",
-    "b": "weak_bid", "n": "no_pair_margin", "t": "too_late",
-    "l": "cash_locked", "u": "unresolved_previous", "c": "budget",
-    "d": "decision_depth", "q": "arrival_missing", "a": "arrival_limit",
-    "v": "arrival_depth", "m": "arrival_minimum", "i": "invalid_cap",
-    "U": "up_filled", "D": "down_filled", "B": "both_filled",
-    "?": "entered_unresolved", "w": "no_window_signal"
-}
-COLS = ["index", "decision_ms", "up_fill_ms", "down_fill_ms", "release_ms",
-        "legs", "units_each", "up_price", "down_price", "fee", "debit",
-        "payout", "before", "after", "pnl"]
+def asof(seq,stamps,at,gap):
+    j=bisect.bisect_right(stamps,at)
+    if not j or at-stamps[j-1]>gap*U:return None
+    return seq[stamps[j-1]]
 
+def forecast(spots,twaps,st,en,t,p):
+    m=obs(twaps,t,t,p)
+    a=obs(spots,t,t,p)
+    if not m or not a:return None
+    mt,at=sorted(m),sorted(a)
+    anchor=mt[-1]
+    if t-anchor>p['max_age']*U or t-at[-1]>p['max_age']*U:return None
+    threshold=asof(m,mt,st,p['max_age'])
+    h=(en-anchor)//U
+    if not threshold or (en-anchor)%U or h<1 or h>p['span']:return None
+    past=[asof(a,at,anchor-j*U,p['max_gap']) for j in range(p['lookback']+1)]
+    if any(v is None for v in past):return None
+    last=a[at[-1]]
+    shifted=sum(past[p['span']-1-i] for i in range(h))
+    predicted=m[anchor]+(last*h-shifted)/p['span']
+    vol=max(p['min_vol'],math.sqrt(sum((v-w)**2 for v,w in zip(past,past[1:]))/p['lookback']))
+    sigma=vol*math.sqrt(h*(h+1)*(2*h+1)/6)/p['span']+p['noise']
+    cdf=statistics.NormalDist().cdf
+    return cdf((predicted-threshold)/sigma),cdf((last-threshold)/(vol*math.sqrt(h)+p['noise']))
 
-def _fixed(v):
-    return int(round(v*S))
+def good(b):
+    r,x,bid,ask,bq,aq=b
+    return 0<x<=r and 0<bid<ask<1 and min(aq,bq)>0
 
+def offer(b,s):
+    return (b[3],b[5]) if s=='up' else (round(1-b[2],6),b[4])
 
-def _usd(v):
-    return None if v is None else v / S
-
-
-def _fee(q, price, rate, step):
-    # Round each leg's whole charge, never its unit charge.
-    numerator = q * rate * price * (S - price)
-    denominator = S * S * step
-    return ((numerator + denominator // 2) // denominator) * step
-
-
-def _params(p):
-    d = dict(p)
-    for name in ("price_low", "price_high", "fee_rate", "old_fee_rate", "cap_add",
-                 "slip", "initial_cash", "min_usd", "stress_usd", "cash_fraction",
-                 "pair_fraction", "depth_fraction", "support_ratio"):
-        d[name] = _fixed(p[name])
-    d["fee_step"] = 10 ** (6 - p["fee_places"])
-    if not (0 <= p["fee_places"] <= 6 and 0 < d["step_ms"] and
-            0 < d["lag_ms"] <= d["slow_ms"] < d["before_ms"] and
-            d["before_ms"] <= d["scan_ms"] and
-            d["lookback_ms"] + d["scan_ms"] <= d["window_ms"] and
-            d["cap_add"] >= d["slip"] >= 0 and
-            0 < d["price_low"] <= d["price_high"] < S and
-            0 <= d["fee_rate"] <= S and 0 <= d["old_fee_rate"] <= S and
-            all(0 < d[k] <= S for k in ("cash_fraction", "pair_fraction", "depth_fraction")) and
-            d["min_units"] >= 1 and d["initial_cash"] > 0 and d["n"] >= 1 and
-            d["release_ms"] >= 0 and d["wait_ms"] >= 0 and d["asof_ms"] >= 0 and
-            0 < d["splits"][0] < d["splits"][1] < 1 and
-            all(d[k] % d["step_ms"] == 0 for k in
-                ("before_ms", "scan_ms", "lookback_ms", "lag_ms", "slow_ms", "wait_ms", "asof_ms", "window_ms"))):
-        raise ValueError("invalid_parameters")
-    return d
-
-
-def _table(db, path, p):
-    db.execute("SET TimeZone='UTC'")
-    names = {v[0] for v in db.execute(
-        "SELECT * FROM read_parquet(?) LIMIT 0", [str(path)]).description}
-    required = {"market_slug", "token_id", "coin", "contract_length", "outcome",
-                "market_end_at", "captured_at", "is_winning_outcome", "best_bid",
-                "best_ask", "bid_sizes", "ask_sizes", "crossed"}
-    if not required <= names:
-        raise ValueError("schema_mismatch")
-
-    def size_expr(side):
-        a = f'{side}_sizes'
-        prices = f'{side}_prices'
-        if prices not in names:
-            return f'try_cast({a}[1] as double)'
-        # Check top level, including reversed depth arrays. Never consume another price.
-        return f"""CASE
-            WHEN round(try_cast({prices}[1] AS DOUBLE),6) = round(try_cast(best_{side} AS DOUBLE),6)
-                THEN try_cast({a}[1] AS DOUBLE)
-            WHEN round(try_cast({prices}[-1] AS DOUBLE),6) = round(try_cast(best_{side} AS DOUBLE),6)
-                THEN try_cast({a}[-1] AS DOUBLE)
-            ELSE NULL END"""
-
-    db.execute(f"""
-        CREATE TEMP TABLE tape AS SELECT
-            CAST(market_slug AS VARCHAR) AS slug,
-            CAST(token_id AS VARCHAR) AS tok,
-            lower(CAST(outcome AS VARCHAR)) AS leg,
-            lower(CAST(coin AS VARCHAR)) AS symbol,
-            lower(CAST(contract_length AS VARCHAR)) AS tenor,
-            epoch_ms(CAST(market_end_at AS TIMESTAMPTZ)) AS finish,
-            epoch_ms(CAST(captured_at AS TIMESTAMPTZ)) AS ts,
-            try_cast(is_winning_outcome AS BOOLEAN) AS won,
-            try_cast(crossed AS BOOLEAN) AS crossed_flag,
-            try_cast(best_bid AS DOUBLE) AS bid,
-            try_cast(best_ask AS DOUBLE) AS ask,
-            {size_expr("bid")} AS bq, {size_expr("ask")} AS aq
-        FROM read_parquet(?)
-        """, [str(path)])
-    meta = db.execute("""
-        SELECT slug, min(finish), max(finish), count(*),
-            count(*) FILTER (WHERE slug IS NULL OR finish IS NULL OR ts IS NULL
-                OR tok IS NULL OR leg IS NULL OR leg NOT IN ('up','down')
-                OR symbol IS DISTINCT FROM ? OR tenor IS DISTINCT FROM ?
-                OR ts % ? <> 0 OR finish % ? <> 0 OR finish - ts NOT BETWEEN 0 AND ?),
-            count(DISTINCT tok), count(DISTINCT (leg,tok)), count(DISTINCT leg),
-            bool_or(won) FILTER (WHERE leg='up'), bool_and(won) FILTER (WHERE leg='up'),
-            bool_or(won) FILTER (WHERE leg='down'), bool_and(won) FILTER (WHERE leg='down'),
-            count(*) FILTER (WHERE bq IS NULL OR aq IS NULL)
-        FROM tape GROUP BY slug ORDER BY min(finish),slug""",
-        [p["coin"], p["contract"], p["step_ms"], p["step_ms"], p["window_ms"]]).fetchall()
-    total = sum(r[3] for r in meta)
-    if not total or (p["expected_rows"] and total != p["expected_rows"]) or (
-            p["expected_markets"] and len(meta) != p["expected_markets"]):
-        raise ValueError("input_identity_mismatch")
-    labels = {}
-    for slug, end, end2, _, errors, tokens, mappings, legs, u1, u2, d1, d2, _ in meta:
-        if errors or end != end2 or tokens != 2 or legs != 2 or mappings != 2:
-            raise ValueError("market_identity_or_clock")
-        # Keep every market. An unknown or contradictory label cannot release a directional position.
-        labels[slug] = (int(d1) if u1 is not None and d1 is not None and
-                        u1 == u2 and d1 == d2 and u1 != d1 else None)
-    audit = dict(rows=total, markets=len(meta), unknown_labels=sum(v is None for v in labels.values()),
-                 absent_depth_rows=sum(r[-1] for r in meta),
-                 price_arrays=[s for s in ("ask_prices", "bid_prices") if s in names])
-    return labels, audit
-
-
-def _tape(db):
-    query = db.execute("""
-        SELECT slug, finish, ts, leg, bid, ask, bq, aq, crossed_flag
-        FROM tape ORDER BY finish, slug, ts, leg""")
-    while True:
-        rows = query.fetchmany(8192)
-        if not rows:
-            break
-        yield from rows
-
-
-def _book(bid, ask, bq, aq, crossed):
-    if crossed is not False or bid is None or ask is None or not (0 < bid <= ask < 1):
-        return None
-    b, a = _fixed(bid), _fixed(ask)
-    if not 0 < b <= a < S:
-        return None
-    def depth(x):
-        return _fixed(x) if x is not None and isfinite(x) and x >= 0 else None
-    return b, a, depth(bq), depth(aq)
-
-
-def _aligned(books, when, age, step):
-    pair = []
-    for book in books:
-        for t in range(when, when-age-1, -step):
-            if t in book:
-                # An explicit invalid observation invalidates stale older observations.
-                if book[t] is None:
-                    return None
-                pair.append(book[t])
-                break
-        else:
-            return None
-    return tuple(pair)
-
-
-def _leader(q):
-    d = (q[0][0]+q[0][1]) - (q[1][0]+q[1][1])
-    return None if d == 0 else int(d < 0)
-
-
-def _lead(books, when, p, age):
-    q = _aligned(books, when, age, p["step_ms"])
-    if q is None:
-        return "-", None, None, False, False
-    i = _leader(q)
-    if i is None:
-        return "=", None, None, False, False
-    if not p["price_low"] <= q[i][1] <= p["price_high"]:
-        return "p", None, None, False, False
-    bq, aq = q[i][2:]
-    support = bq is not None and aq is not None and aq > 0 and bq*S >= aq*p["support_ratio"]
-    stable = True
-    for t in range(when-p["lookback_ms"], when, p["step_ms"]):
-        earlier = _aligned(books, t, age, p["step_ms"])
-        if earlier is None or _leader(earlier) != i:
-            stable = False
-            break
-    return None, i, q[i], stable, support
-
-
-def _arrival(book, when, end, p):
-    # Quantity, cap, trade outcome and the other leg do not select this frame.
-    for t in range(when, min(end, when+p["wait_ms"]+1), p["step_ms"]):
-        if book.get(t) is not None:
-            return t, book[t]
-    return None
-
-
-def _window(books, end, p):
-    for when in range(end-p["scan_ms"], end-p["before_ms"]+1, p["step_ms"]):
-        code, i, quote, stable, support = _lead(books, when, p, 0)
-        if not code and stable and support:
-            return when, i, quote
-    return None
-
-
-def _capacity(q, p):
-    return 0 if q[3] is None else q[3]*p["depth_fraction"] // (S*S)
-
-
-def _debit(q, caps, p):
-    return sum(q*a + _fee(q, a, p["fee_rate"], p["fee_step"]) for a in caps)
-
-
-def _size(quotes, cash, p):
-    caps = tuple(v[1] + p["cap_add"] for v in quotes)
-    if not all(0 < c < S for c in caps):
-        return "i", None
-    minimum = max(p["min_units"], max((p["min_usd"] + c-1)//c for c in caps))
-    budget = cash * (p["pair_fraction"] if len(caps) > 1 else p["cash_fraction"]) // S
-    if _debit(minimum, caps, p) > budget:
-        return "c", None
-    cap = min(_capacity(v, p) for v in quotes)
-    if cap < minimum:
-        return "d", None
-    left, right = minimum, min(cap, budget//sum(caps))
-    while left < right:
-        mid = (left+right+1)//2
-        if _debit(mid, caps, p) <= budget:
-            left = mid
-        else:
-            right = mid-1
-    if len(caps) > 1 and _debit(left, caps, p) >= left*S:
-        return "n", None
-    return None, (left, caps)
-
-
-def _fill(obs, cap, qty, p):
-    if obs is None:
-        return "q", None
-    ts, quote = obs
-    paid = quote[1] + p["slip"]
-    if paid > cap or paid >= S:
-        return "a", None
-    if _capacity(quote, p) < qty:
-        return "v", None
-    if qty*paid < p["min_usd"]:
-        return "m", None
-    return None, (ts, paid, _fee(qty, paid, p["fee_rate"], p["fee_step"]))
-
-
-def _margin(asks, p):
-    # Positive continuous unit benefit is the screening rule. Check rounded totals separately.
-    return (max(asks) < S and sum(asks)*S*S + p["fee_rate"] *
-            sum(a*(S-a) for a in asks) < S*S*S)
-
-
-def _pairs(books, end, p, counters):
-    """Independent quote bounds, one count per market at each stage."""
-    records, bounds = [], Counter()
-    for t in sorted(books[0].keys() & books[1].keys()):
-        if t >= end:
-            continue
-        a, b = books[0][t], books[1][t]
-        if not a or not b:
-            continue
-        counters["valid_pair_frames"] += 1
-        bounds["observed"] = 1
-        asks = (a[1], b[1])
-        if sum(asks) >= S:
-            continue
-        bounds["gross"] = 1
-        counters["gross_frames"] += 1
-        if not _margin(asks, p):
-            continue
-        bounds["after_fee"] = 1
-        if not _margin(tuple(v+p["slip"] for v in asks), p):
-            continue
-        bounds["after_slip"] = 1
-        counters["net_frames"] += 1
-        if not _margin(tuple(v+p["cap_add"] for v in asks), p):
-            continue
-        reason, _ = _size((a,b), p["initial_cash"], p)
-        if reason is None:
-            bounds["funded"] = 1
-            counters["funded_frames"] += 1
-        records.append((t,a,b))
-    return bounds, records
-
-
-class _Account:
-    def __init__(self, p, kind):
-        self.p, self.kind = p, kind
-        self.cash = p["initial_cash"]
-        self.release, self.credit, self.unknown = None, 0, False
-        self.start = self.last = None
-        self.signals = self.attempts = self.entries = self.closed = self.wins = 0
-        self.both = self.up_only = self.down_only = self.asynchronous = 0
-        self.first_cash = self.first_ms = self.first_net_ex = self.first_wins = None
-        self.fees = self.best = self.net = 0
-        self.trace, self.first, self.open = [], [], None
-        self.misses = Counter()
-
-    def _record(self, code):
-        self.trace.append(code)
-
-    def _intent(self, end, lead, prior, pairs, window):
-        p = self.p
-        if self.kind.startswith("window"):
-            if not window:
-                return "w", None
-            return None, (window[0], (window[1],), None)
-        if self.kind.startswith("pair"):
-            if not pairs:
-                return "n", None
-            last = "t"
-            for t,a,b in pairs:
-                if t+p["lag_ms"] >= end:
+def frames(row,p):
+    st,en,w,rec,books,spots,twaps=row
+    times=[b[0] for b in books]
+    out=[]
+    for sec in range(p['first'],p['last']-1,-p['step']):
+        t=en-sec*U
+        i=bisect.bisect_right(times,t)
+        if not i:continue
+        b=books[i-1]
+        if not good(b) or t-b[1]>p['quote_age']*U:continue
+        f=forecast(spots,twaps,st,en,t,p)
+        if f is None:continue
+        arrivals={}
+        for lag in (p['lag'],p['slow']):
+            target=t+lag*U
+            j=bisect.bisect_left(times,target)
+            while j<len(books) and times[j]<=target+p['wait']*U and times[j]<en:
+                candidate=books[j]
+                if candidate[1]>=target or candidate[1]<=0:
+                    if good(candidate):arrivals[lag]=candidate
                     break
-                if self.unknown or (self.release is not None and t <= self.release):
-                    return None, (t, (0,1), None)
-                last, order = _size((a,b), self.cash+self.credit, p)
-                if not last:
-                    return None, (t, (0,1), order)
-            return last, None
-        code, i, q, stable, support = prior if self.kind == "asof" else lead
-        if code:
-            return code, None
-        if self.kind not in ("base","support") and not stable:
-            return "s", None
-        if self.kind not in ("base","stable") and not support:
-            return "b", None
-        return None, (end-p["before_ms"], (i,), None)
+                j+=1
+        out.append((t,b,f,arrivals))
+    return out
 
-    def market(self, idx, books, end, label, lead, prior, pairs, window):
-        p = self.p
-        if self.start is None:
-            self.start = end-p["window_ms"]
-        self.last = end
-        code, intent = self._intent(end, lead, prior, pairs, window)
-        if code:
-            return self._record(code)
-        self.signals += 1
-        when, sides, order = intent
-        if self.unknown:
-            return self._record("u")
-        if self.release is not None:
-            if when <= self.release:
-                return self._record("l")
-            self.cash += self.credit
-            self.release, self.credit = None, 0
-        if order is None:
-            chosen = window if self.kind.startswith("window") else (prior if self.kind == "asof" else lead)
-            code, order = _size((chosen[2],), self.cash, p)
-            if code:
-                return self._record(code)
-        qty, caps = order
-        if _debit(qty, caps, p) > self.cash:
-            raise ValueError("noncausal_budget")
-        self.attempts += 1
-        fills, reasons = {}, []
-        for side, cap in zip(sides, caps):
-            obs = _arrival(books[side], when+p["lag_ms"], end, p)
-            fail, fill = _fill(obs, cap, qty, p)
-            if fail:
-                reasons.append(fail)
-                self.misses[SIDES[side]+"_"+CODES[fail]] += 1
-            else:
-                fills[side] = fill
-        if not fills:
-            return self._record(reasons[0])
-        self.entries += 1
-        before = self.cash
-        fees = sum(v[2] for v in fills.values())
-        debit = sum(v[1]*qty for v in fills.values()) + fees
-        self.fees += fees
-        self.cash -= debit
-        if self.cash < 0:
-            raise ValueError("overdraw")
-        if len(fills) == 2:
-            self.both += 1
-            self.asynchronous += int(fills[0][0] != fills[1][0])
-            legs = "B"
-        elif 0 in fills:
-            self.up_only += 1
-            legs = "U"
-        else:
-            self.down_only += 1
-            legs = "D"
-        if label is None and legs != "B":
-            self.unknown = True
-            self.open = dict(index=idx, side=legs, shares=qty, debit=_usd(debit),
-                             decision_ms=when, fill_ms=next(iter(fills.values()))[0])
-            return self._record("?")
-        self.credit = qty*S if legs == "B" or label in fills else 0
-        self.release = end + p["release_ms"]
-        projection = self.cash + self.credit
-        pnl = self.credit-debit
-        self.net += pnl
-        self.wins += int(pnl > 0)
-        self.best = max(self.best, pnl)
-        self.closed += 1
-        if self.closed <= p["n"]:
-            ut, up, _ = fills.get(0, (None,None,None))
-            dt, dp, _ = fills.get(1, (None,None,None))
-            self.first.append([idx,when,ut,dt,self.release,legs,qty,_usd(up),_usd(dp),
-                               _usd(fees),_usd(debit),_usd(self.credit),_usd(before),
-                               _usd(projection),_usd(pnl)])
-            if self.closed == p["n"]:
-                self.first_cash = projection
-                self.first_ms = self.release-self.start
-                self.first_net_ex = self.net-self.best
-                self.first_wins = self.wins
-        self._record(legs)
+def cost(px,q,r):
+    return q*px+round(q*r*px*(1-px),5)
 
+class Ledger:
+    def __init__(self,p,k,at):
+        self.p,self.k,self.at=p,k,at
+        self.amt=p['stress'] if k=='amount' else p['amount']
+        self.r=p['old'] if k=='old' else p['fee']
+        self.lag=p['slow'] if k=='slow' else p['lag']
+        self.cash=p['cash']
+        self.release=0
+        self.pref=[]
+        self.pnl=[]
+        self.lock=None
+        self.trace=[]
+        self.m=collections.Counter()
+    def propose(self,frames):
+        p=self.p
+        for t,b,f,arrivals in frames:
+            z=f[int(self.k=='spot')]
+            if self.k=='book':
+                z=(b[2]+b[3])/2
+            s='up' if z>=.5 else 'down'
+            score=max(z,1-z)
+            if self.k=='direct' and s!='up':continue
+            if score<p['threshold']:continue
+            raw,vol=offer(b,s)
+            cap=round(raw+p['slip'],6)
+            if cap>=1:continue
+            if self.k!='book' and score-cost(cap,1,self.r)+eps<p['edge']:continue
+            return t,s,score,cap,vol,arrivals
+        return None
+    def step(self,row,fr):
+        p=self.p
+        st,en,w,rec,*_=row
+        if self.lock:return 'unresolved'
+        if not fr:return 'no_frame'
+        signal=self.propose(fr)
+        if not signal:return 'no_signal'
+        t,s,score,cap,vol,arrivals=signal
+        self.m['signals']+=1
+        if t<=self.release:return 'pending'
+        q=max(p['min_qty'],math.floor(self.cash*p['scale']+eps))
+        q=min(q,math.floor(vol*p['depth']+eps))
+        if q<p['min_qty']:return 'thin'
+        while q>=p['min_qty'] and cost(cap,q,self.r)>self.cash*p['fraction']+eps:q-=1
+        if q<p['min_qty'] or q*cap+eps<self.amt:return 'budget'
+        self.m['attempts']+=1
+        b=arrivals.get(self.lag)
+        if not b:return 'missing'
+        raw,vol=offer(b,s)
+        paid=round(raw+p['slip'],6)
+        if paid>cap+eps:return 'price'
+        if q*paid+eps<self.amt:return 'amount'
+        if vol*p['depth']+eps<q:return 'depth'
+        debit=cost(paid,q,self.r)
+        before=self.cash
+        assert debit<=before+eps and t<b[0]<en
+        self.cash-=debit
+        self.m['entered_'+s]+=1
+        if w not in ('up','down') or not rec or rec<en:
+            self.lock=dict(t=t//U,side=s,cost=round(debit,6),q=q)
+            return 'unknown'
+        self.release=max(en+p['release']*U,rec)
+        self.cash+=int(w==s)*q
+        pnl=self.cash-before
+        self.pnl.append(pnl)
+        if len(self.pref)<p['n']:
+            self.pref.append(dict(t=t//U,side=s,fill_us=b[0],release_us=self.release,score=round(score,6),
+                price=paid,q=q,debit=round(debit,6),after=round(self.cash,6),gain=round(pnl,6),
+                hours=round((self.release-self.at)/(3600*U),6)))
+        return 'positive' if pnl>0 else 'negative'
     def report(self):
-        trace, p = "".join(self.trace), self.p
-        skips = {CODES[k]:v for k,v in Counter(trace).items() if k not in "UDB?"}
-        if len(trace) != sum(skips.values()) + self.entries:
-            raise ValueError("trace_mismatch")
-        cash = self.cash+self.credit
-        if self.open is None and cash != p["initial_cash"]+self.net:
-            raise ValueError("ledger_mismatch")
-        report = dict(signals=self.signals, attempts=self.attempts, entries=self.entries,
-                      closed=self.closed, wins=self.wins, cash=_usd(cash),
-                      fees=_usd(self.fees), resolved_pnl=_usd(self.net),
-                      pnl_ex_best=_usd(self.net-self.best), unresolved=self.open,
-                      first_cash=_usd(self.first_cash), first_wins=self.first_wins,
-                      first_seconds=self.first_ms/1000 if self.first_ms is not None else None,
-                      first_pnl_ex_best=_usd(self.first_net_ex), first_trades=self.first,
-                      skips=skips, trace=trace, missed_legs=dict(self.misses))
-        if self.kind.startswith("pair"):
-            report.update(paired=self.both, up_only=self.up_only, down_only=self.down_only,
-                          asynchronous=self.asynchronous)
-        return report
+        n=self.p['n']
+        assert len(self.pnl)+int(self.lock!=None)==self.m['entered_up']+self.m['entered_down']
+        return dict(n=len(self.pnl),wins=sum(x>0 for x in self.pnl),liquid=round(self.cash,6),
+           first=self.pref,locked=self.lock,net_ex_best=round(sum(self.pnl)-max([0]+self.pnl),6),
+           first_ex_best=round(sum(self.pnl[:n])-max([0]+self.pnl[:n]),6),stats=self.m,trace=''.join(self.trace))
 
+def review(root,p):
+    profiles=['primary','old','slow','amount','direct','spot','book']
+    d=p['block']*p['perday']
+    logs={}
+    codes={}
+    diag=collections.Counter()
+    start=None
+    for i,row in enumerate(days(root,p)):
+        st,en,w,rec,books,spots,twaps=row
+        if start is None:start=st
+        assert st==start+i*300*U and en==st+300*U
+        diag['markets']+=1
+        diag['labeled']+=int(w in ('up','down'))
+        diag['book_rows']+=len(books)
+        fr=frames(row,p)
+        diag['valid_frames']+=len(fr)
+        diag['markets_with_frames']+=int(bool(fr))
+        for k in ('all',str(i//d+1)):
+            if k not in logs:logs[k]={s:Ledger(p,s,st) for s in profiles}
+            for l in logs[k].values():
+                tag=l.step(row,fr)
+                if tag not in codes:codes[tag]=chr(ord('A')+len(codes))
+                l.trace.append(codes[tag])
+                l.m[tag]+=1
+    assert diag['markets']==len(p['days'])*p['perday']
+    return dict(audit=diag,codes=codes,first_us=start,blocks={k:{s:l.report() for s,l in v.items()} for k,v in logs.items()})
 
-def _profiles(p):
-    changes = {
-        "primary": {}, "base": {}, "stable": {}, "support": {}, "asof": {},
-        "usd5": dict(min_usd=p["stress_usd"]),
-        "old_fee": dict(fee_rate=p["old_fee_rate"]),
-        "slow": dict(lag_ms=p["slow_ms"]),
-        "window": {}, "window_slow": dict(lag_ms=p["slow_ms"]),
-        "window_old_fee": dict(fee_rate=p["old_fee_rate"]),
-        "pair": {}, "pair_usd5": dict(min_usd=p["stress_usd"]),
-        "pair_slow": dict(lag_ms=p["slow_ms"])
-    }
-    return {name:_Account({**p, **options}, name) for name,options in changes.items()}
-
-
-def _walk(db, labels, audit, p):
-    count = len(labels)
-    cuts = [floor(f*count) for f in p["splits"]]
-    spans = dict(train=(0,cuts[0]), validation=(cuts[0],cuts[1]), test=(cuts[1],count),
-                 full=(0,count))
-    accounts = {k:_profiles(p) for k in spans}
-    stages = ("observed", "gross", "after_fee", "after_slip", "funded")
-    bounds = {k:Counter(dict.fromkeys(stages,0)) for k in spans}
-    counters = Counter()
-    timeline, previous = [], None
-    for idx, ((end,slug), rows) in enumerate(groupby(_tape(db), lambda v: (v[1],v[0]))):
-        if previous is not None:
-            diff = end - previous
-            if diff < p["window_ms"]:
-                raise ValueError("overlapping_market_windows")
-            counters["gaps"] += int(diff > p["window_ms"])
-            counters["gap_ms"] += diff-p["window_ms"]
-        previous = end
-        timeline.append(end)
-        books = ({},{})
-        for _, _, t, side, bid, ask, bq, aq, crossed in rows:
-            book = books[int(side=="down")]
-            if t in book:
-                counters["duplicate_rows"] += 1
-                book[t] = None
-                continue
-            quote = _book(bid, ask, bq, aq, crossed)
-            if quote is None:
-                counters["invalid_quote_rows"] += 1
-            book[t] = quote
-        when = end-p["before_ms"]
-        lead = _lead(books, when, p, 0)
-        prior = _lead(books, when, p, p["asof_ms"])
-        window = _window(books, end, p)
-        bound, pairs = _pairs(books, end, p, counters)
-        for block, (lo,hi) in spans.items():
-            if lo <= idx < hi:
-                bounds[block].update(bound)
-                for acct in accounts[block].values():
-                    acct.market(idx, books, end, labels[slug], lead, prior, pairs, window)
-    if len(timeline) != count:
-        raise ValueError("market_coverage")
-    blocks = {}
-    for key, (lo,hi) in spans.items():
-        profiles = {k:a.report() for k,a in accounts[key].items()}
-        if any(len(v["trace"]) != hi-lo for v in profiles.values()):
-            raise ValueError("incomplete_trace")
-        blocks[key] = dict(markets=hi-lo, offset=lo,
-                           start_ms=timeline[lo]-p["window_ms"] if lo < hi else None,
-                           end_ms=timeline[hi-1] if lo < hi else None,
-                           pair_bound=dict(bounds[key]), profiles=profiles)
-    audit.update(counters)
-    return dict(audit=audit, timeline_ms=timeline, trades_columns=COLS,
-                trace_codes=CODES, blocks=blocks, actual_fills=0,
-                verified_canary_fills=0, live_orders_enabled=False)
-
-
-def review(parquet_path, parameters):
-    import duckdb
-    p = _params(parameters)
-    db = duckdb.connect(":memory:", config={"threads":"1", "memory_limit":p["duckdb_memory"]})
-    try:
-        labels, audit = _table(db, parquet_path, p)
-        report = _walk(db, labels, audit, p)
-        json.dumps(report, allow_nan=False, separators=(",",":"))
-        return report
-    finally:
-        db.close()
-
-
-def sanity(parameters):
-    """Cloud-only synthetic accounting checks without any market data."""
-    p = _params(parameters)
-    end, step = p["window_ms"], p["step_ms"]
-    t = end-p["before_ms"]
-    a = (p["price_low"]+p["price_high"])//2
-    b = S-a
-    depth = S*S
-    def quote(px):
-        return (px-1,px,depth,depth)
-    up, down = quote(a), quote(b)
-    first = end-p["scan_ms"]
-    times = range(first-p["lookback_ms"], t+step, step)
-    books = ({k:up for k in times}, {k:down for k in times})
-    window = _window(books, end, p)
-    if not window or window[0] != first:
-        raise ValueError("window_first_signal")
-    del books[1][t]
-    if _lead(books, t, p, 0)[0] != "-" or _lead(books,t,p,p["asof_ms"])[0]:
-        raise ValueError("alignment_guard")
-    books[1][t] = down
-    lead = _lead(books,t,p,0)
-    if lead[1] != 0 or not all(lead[3:]):
-        raise ValueError("side_or_depth")
-    at = t+p["lag_ms"]
-    books[0][at] = up
-    trial = _Account(p,"primary")
-    trial.market(0,books,end,0,lead,lead,[],window)
-    if trial.closed != 1 or trial.credit == 0:
-        raise ValueError("synthetic_close")
-    trial.market(1,books,trial.release+p["before_ms"],1,lead,lead,[],window)
-    if trial.trace != ["U","l"]:
-        raise ValueError("equal_clock_lock")
-    failed = _Account(p,"primary")
-    books[0][at] = (up[0],a,depth,0)
-    books[0][at+step] = up
-    failed.market(0,books,end,0,lead,lead,[],window)
-    if failed.trace != ["v"]:
-        raise ValueError("resized_or_chased")
-    paired = _Account(p,"pair")
-    left, right = quote(S//3), quote(S//2)
-    books = ({t:left,at:left},{t:right,at:(right[0],right[1],depth,0)})
-    pairs = [(t,left,right)]
-    paired.market(0,books,end,1,lead,lead,pairs,None)
-    if paired.up_only != 1 or paired.cash >= p["initial_cash"] or paired.credit:
-        raise ValueError("one_leg_missing_debit")
-    unknown = _Account(p,"pair")
-    unknown.market(0,books,end,None,lead,lead,pairs,None)
-    unknown.market(1,books,end,0,lead,lead,pairs,None)
-    if unknown.trace != ["?","u"] or unknown.closed:
-        raise ValueError("label_release")
-    return dict(first_trigger=True, alignment=True, clock=True, frozen_size=True,
-                orphan=True, missing_label=True)
+def sanity(p):
+    assert abs(cost(.5,8,.1)-4.2)<eps
+    assert asof({5:4},[5],4,2) is None
+    assert not obs([(21,10,1.)],20,20,p)
+    assert offer((1,1,.12,.14,50,40),'down')==(.88,50)
+    assert offer((1,1,.12,.14,50,40),'up')==(.14,40)
+    return dict(guarded=True)
