@@ -60,6 +60,7 @@ def verify(p):
     return True
 
 def cause(a,accounts,p):
+    import bookstate
     modes=p['checks']
     info=Counter();cases={};markets=Counter()
     for k in p['sets']['clip18']:
@@ -71,7 +72,7 @@ def cause(a,accounts,p):
                 if loss==1:
                     phase='late' if t['left']<=62 else 'early'
                     f=t['signals']
-                    for mark in ['all',phase,'gap' if not f[5] else 'observed']+[mode for mode in modes if exclude(mode,f)]:
+                    for mark in ['all',phase,'gap' if not f[5] else 'observed']+[mode for mode in modes if bookstate.exclude(mode,t['bookstate'])]:
                         info[mark+'_n']+=1;info[mark+'_loss']+=int(bad);info[mark+'_net']+=t['gain']
                     if bad:
                         info['next']+=int(first+1==j);info['gap_'+str(j-first)]+=1
@@ -83,7 +84,8 @@ def cause(a,accounts,p):
                 if bad:
                     if loss==0:first=j
                     loss+=1
-    return dict(metrics=a.clean(info),markets=dict(markets),cases=list(cases.values()))
+    reps,status=bookstate.byslot(a,accounts,p)
+    return dict(metrics=a.clean(info),markets=dict(markets),cases=list(cases.values()),reps=reps,status=status)
 
 def aggregate(g,p):
     q=Counter();slots=Counter()

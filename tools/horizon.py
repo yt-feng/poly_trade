@@ -21,6 +21,8 @@ def annotations(frames,en,p):
     import terms
     import signals
     hist['states']=signals.states(frames,en,p)
+    import bookstate
+    hist['pressure']=bookstate.observe(frames)
     return prev,ft,hist,terms.tape(frames)
 
 class Account(f.Ledger):

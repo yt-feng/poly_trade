@@ -175,7 +175,8 @@ def finish(g,p):
         z['sensitivity']=[totals(base,k,[d for d in dates if d!=t]) for t in dates]
         g['conditions'][base+'-'+k]=z
     import signals
-    return signals.aggregate(g,p)
+    import bookstate
+    return bookstate.finish(signals.aggregate(g,p),p)
 
 def verify(p,r,a):
     st=10**15;en=st+300*U;t=en-120*U
@@ -224,7 +225,8 @@ def verify(p,r,a):
                 assert abs(adjusted(v,'up',cap,.93,feat,before,{},.05,.02)-(cap-.01*int(expected)))<e.eps
     import sizing
     import signals
-    assert sizing.verify() and signals.verify(p)
+    import bookstate
+    assert sizing.verify() and signals.verify(p) and bookstate.verify()
     v={**p['runs']['cool1'],'sizing':True,'clip':True,'charge_pad':1.}
     for down in (False,True):
         assert not play(v,[fr(t,.91,.89,down)],.81,down).pref

@@ -52,7 +52,8 @@ class Ledger(a.Ledger):
         mode=self.v.get('guard')
         if mode and losses==1:
             import signals
-            if signals.exclude(mode,self.hist['states'][t]):
+            import bookstate
+            if bookstate.exclude(mode,self.hist['pressure'][t]):
                 self.declined=True;self.skipped=True;self.denied.add(t)
                 return None
         return pick
@@ -90,11 +91,13 @@ class Ledger(a.Ledger):
         tr=self.pref[-1];t=tr['t']*U
         tr['signals']=self.hist['states'][t]
         tr['drops']=len(self.denied)
+        tr['bookstate']=self.hist['pressure'][t]
         if self.v.get('guard'):
             import signals
             k=(len(self.pref)-1)%10
             if sum(x['gain']<0 for x in self.pref[-k-1:-1])==1:
-                assert not signals.exclude(self.v['guard'],tr['signals'])
+                import bookstate
+                assert not bookstate.exclude(self.v['guard'],tr['bookstate'])
         frame=next(x for x in frames if x[0]==t)
         b=frame[1];spot=frame[2][1];spot=spot if tr['side']=='up' else 1-spot
         vol=e.offer(b,tr['side'])[1]
