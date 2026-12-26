@@ -16,7 +16,7 @@ def allow(rule,B,C,k,spent,losses,spread,vol,spot,cap,fee):
     if rule=='size':return vol>=100-e.eps
     if rule=='match':return spread<=.01+e.eps and vol>=100-e.eps
     if rule=='switch':return not losses or (spread<=.01+e.eps and vol>=100-e.eps)
-    if rule=='cool':return True
+    if rule in ('cool','pause'):return True
     assert not rule
     return True
 def count(q,score,win,net=0):
@@ -36,6 +36,7 @@ class Ledger(a.Ledger):
         if not pick:return None
         t,side,score,cap,vol,arr=pick
         if t<=self.release:return pick
+        from waiting import pause
         rule=self.v.get('rule')
         if not rule:return pick
         k=len(self.pref)%10
@@ -45,7 +46,7 @@ class Ledger(a.Ledger):
         spent=sum(a.units(q['debit']) for q in prev)
         b=frames[0][1];spot=frames[0][2][1];spot=spot if side=='up' else 1-spot
         if not allow(rule,self.cash,e.cost(cap,5,self.r),k,spent,losses,b[3]-b[2],vol,spot,cap,self.r) or (
-           rule=='cool' and prev and prev[-1]['gain']<0 and t<self.release+900*U):
+           rule=='cool' and prev and prev[-1]['gain']<0 and t<self.release+900*U or rule=='pause' and pause(self.v['kind'],self.v['duration'],prev,t,self.release)):
             self.declined=True;self.skipped=True
             return None
         return pick
@@ -125,6 +126,8 @@ def summary(d,p):
 
 def evaluate(panels,p):
     assert os.environ['GITHUB_ACTIONS']=='true'
+    import waiting
+    byday={}
     d={};last=-1;trades={};trace={};reasons={};miss={};tables=defaultdict(lambda:defaultdict(Counter))
     for tag in sorted(panels,key=lambda t:panels[t]['rows'][0][0]):
         panel=panels[tag];begin=panel['rows'][0][0]
@@ -142,6 +145,7 @@ def evaluate(panels,p):
                 acc.replay((st,en,w,r),seq,obs,public)
             last=en
         d[tag]={k:{str(o):desc(accounts[k,o],o) for o in p['offsets']} for k in p['runs']}
+        byday[tag]=waiting.compare(accounts,d[tag],p,tag)
         trades[tag]={};trace[tag]={};reasons[tag]={};miss[tag]={}
         for k in p['record']:
             z=accounts[k,0]
@@ -152,7 +156,7 @@ def evaluate(panels,p):
             for scope in ['all','later' if begin>=p['validation_at']*U else 'earlier']:
                 for b,q in z.stages.items():tables[k+'_'+scope][b].update(q)
     result={k:{b:metrics(q) for b,q in row.items()} for k,row in tables.items()}
-    return dict(blocks=d,summary=summary(d,p),joint=c.joint(d,p['sets']),stages=result,trades=trades,trace=trace,reasons=reasons,miss=miss,matched_prefix=True,guarded=True)
+    return dict(byday=byday,blocks=d,summary=summary(d,p),joint=c.joint(d,p['sets']),stages=result,trades=trades,trace=trace,reasons=reasons,miss=miss,matched_prefix=True,guarded=True)
 
 def verify(p):
     assert a.verify(p)
