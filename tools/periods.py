@@ -1,7 +1,7 @@
 """Offline account-level validation. Sealed aggregate and path diagnostics."""
 from collections import Counter,defaultdict
 from statistics import mean,median
-import os,multiprocessing,hashlib
+import os,multiprocessing,hashlib,stratify
 import engine as e, recovery as rec, arrival as a, sizing as s, horizon as h
 U=e.U
 money=a.money
@@ -24,7 +24,8 @@ def run_variant(p,g,j):
 def prior(z):
     k=len(z.pref)%10
     prev=z.pref[-k:] if k else []
-    z.policy=z.v.get('allocation') if s.eligible(prev) else None
+    z.policy=stratify.active(z.v,prev,len(z.pref)<10)
+    z.v['allocation']=z.policy
     z.cross=bool(z.v.get('carry') and z.pref and not k and z.pref[-1]['gain']<0)
     z.digest=tuple((t['t'],t['price'],t['q'],t['gain']) for t in z.pref)
 def path(z,off):
@@ -44,8 +45,7 @@ def path(z,off):
         check=money(check+t['gain'])
         assert abs(t['after']-check)<.00001 and t['debit']<=(t['after']-t['gain'])*.60+e.eps
         prev=x[i-i%10:i]
-        active=v.get('allocation')
-        if v.get('phase'):active='equal' if (i<10)==(v['phase']=='initial') else None
+        active=stratify.active(v,prev,i<10)
         if s.eligible(prev) and active:
             five=s.debit(t['cap'],t['rate'])
             if active=='equal':
@@ -131,13 +131,23 @@ def one(tag):
         public={t:pr for t,b,v,arr,pr in src}
         lag=1+hashlib.sha256(str(st//U).encode('ascii')).digest()[0]%2
         lags=[None,1,2,1+((st//(300*U)+3)%2),1+((st//(300*U)+4)%2),lag,3-lag]
+        cache={}
         for z in slots[i//12]:
             if z.lock:continue
-            phase=z.v.get('phase')
-            if phase:
-                z.v['allocation']='equal' if (len(z.pref)<10)==(phase=='initial') else None
+            ll=lags[z.v['clock']]
+            # Cache only current-slot transitions at identical timestamps and identical executed histories.
+            k=(z.key,ll,z.policy,z.cross,z.digest,z.cash,z.release)
+            if k in cache:
+                reused+=1
+                z.cash,z.release,z.lock,tr=cache[k]
+                if tr is not None:
+                    z.pref.append(tr);z.pnl.append(tr['gain']);prior(z)
+                continue
+            n=len(z.pref)
             z.replay((st,en,w,r),seq,obs,public)
-            assert z.lag==lags[z.v['clock']]
+            assert z.lag==ll
+            if len(z.pref)>n:prior(z)
+            cache[k]=(z.cash,z.release,z.lock,z.pref[-1] if len(z.pref)>n else None)
     table={};logs={};out=defaultdict(Counter);unique=defaultdict(set);cmp=defaultdict(Counter)
     examples=[]
     for (g,j,o),z in ac.items():
@@ -151,19 +161,13 @@ def one(tag):
             for o in p['offsets']:
                 ix=str(j)+'_'+str(o)
                 x=table[l][ix];y=table[r][ix]
-                if k=='base-suffix' or k=='equal-initial':
+                if p['groups'][r].get('subsequent'):
                     assert [x[t] for t in ['f','n','l1','l2']]==[y[t] for t in ['f','n','l1','l2']]
                 compare(ac[l,j,o],ac[r,j,o],x,y,cmp[k],True)
-                if k in ('base-equal','scale-variable') and x['ok']!=y['ok']:
-                    w,v=[a.settled(ac[g,j,o],48)[:10] for g in [l,r]]
-                    pos=0
-                    while pos<min(len(w),len(v)) and a.trade(w[pos])==a.trade(v[pos]):pos+=1
-                    assert pos<10 and s.eligible(w[:pos])
-                    def brief(t):return [t['start']//U,t['t'],t['cap'],t['price'],t['q'],t['gain'],t['after']]
-                    examples.append([k,j,o,x['ok'],pos,w[pos-1]['after'],[brief(t) for t in w[pos:]],[brief(t) for t in v[pos:]]])
+    detail=stratify.examine(ac,table,p)
     for key,q in out.items():
         q['mkts']=len(unique[key]);q['bad']=len(unique[key+'_bad'])
-    return tag,table,logs,dict(out),dict(cmp),[skipped,reused,examples]
+    return tag,table,logs,dict(out),dict(cmp),[skipped,reused,detail]
 
 def stats(rows,offsets):
     n=len(rows)
@@ -205,6 +209,7 @@ def execute(panels,p):
             d[t]=table;logs[t]=tx;audit[t]=info;daystage[t]=st
             for key,q in st.items():stage_sums[key].update(q)
             for key,q in cnt.items():comp[key].update(q)
+    analysis=stratify.aggregate({t:item.pop() for t,item in audit.items()},p)
     del _data
     slots={**{t:[t] for t in tags},'all':tags,'recent':tags[7:],'exclude':[t for t in tags if t!='dec10'],**{'omit_'+t:[v for v in tags if v!=t] for t in tags}}
     strata={}
@@ -228,5 +233,5 @@ def execute(panels,p):
             pairs[k][name]=dict(added=changes(lambda b,c:c['ok'] and not b['ok']),lost=changes(lambda b,c:b['ok'] and not c['ok']),up=up,down=down,
                 faster=changes(lambda b,c:b['n']==c['n']==10 and b['hr']>c['hr']),slower=changes(lambda b,c:b['n']==c['n']==10 and b['hr']<c['hr']),
                 restore=changes(lambda b,c:b['cash']<=10<c['cash']),reduce=changes(lambda b,c:c['cash']<=10<b['cash']))
-    return dict(blocks=d,strata=strata,logs=logs,summary=result,contrasts=pairs,stages=dict(stage_sums),byday=daystage,changed=dict(comp),audit=audit,matched_prefix=True,tags=tags)
+    return dict(analysis=analysis,blocks=d,strata=strata,logs=logs,summary=result,contrasts=pairs,stages=dict(stage_sums),byday=daystage,changed=dict(comp),audit=audit,matched_prefix=True,tags=tags)
 
