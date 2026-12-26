@@ -78,6 +78,7 @@ class Track(e.Ledger):
                     else:z[2]=round(1-cap+p['slip'],6)
                     frame=(t,b,f,{self.lag:tuple(z)})
             last=super().step(row,[frame]);tries+=1
+            if hasattr(self,'assess'):self.assess(row,frame,picked,last)
             if last=='budget':
                 self.events['notional_min' if cap*p['min_qty']+e.eps<self.amt else 'cash_cap']+=1
             self.events[last]+=1

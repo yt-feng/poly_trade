@@ -22,7 +22,7 @@ def run(stage):
     assert cfg['source']['daily']['dataset']=='Fahri-5/updown-5m-polymarket-raw'
     assert cfg['source']['race']['dataset']=='Tr4m0ryp/polymarket-btc-feedrace'
     root=Path(os.environ['RUNNER_TEMP'])/'public-input'
-    import engine,coherence as c
+    import engine,recovery as c
     p=cfg['parameters']['base']
     assert hashlib.sha256(Path(engine.__file__).read_bytes()).hexdigest()==cfg['parameters']['sha']
     digest=hashlib.sha256(raw).hexdigest()
@@ -46,7 +46,7 @@ def run(stage):
         panels[tag]=d
     result=c.evaluate(panels,p)
     doc=dict(checks=pre,version=1,source=cfg['source'],run=os.environ['GITHUB_RUN_ID'],commit=cfg['commit'],config=digest,
-      result={'coherence':result},live_orders_enabled=False,actual_fills=0,verified_canary_fills=0)
+      result={'recovery':result},live_orders_enabled=False,actual_fills=0,verified_canary_fills=0)
     out=Path('sealed-delivery')
     out.mkdir(mode=0o700)
     vault.write_new(out/'part-0000.vault',vault.seal(vault.canonical(doc),recipient,rid))

@@ -1,0 +1,182 @@
+"""Finite-horizon cash eligibility audit. Backtest only."""
+import os,math
+from collections import defaultdict,Counter
+import arrival as a,coherence as c,engine as e,horizon as h
+from statistics import median,mean
+U=e.U
+def allow(rule,B,C,k,spent,losses,spread,vol,spot,cap,fee):
+    if rule=='same':return losses>0 or k==9 or .60*(B-C)+e.eps>=C
+    if rule=='reserve':return losses>0 or k==9 or .60*(B-C)+e.eps>=4.50
+    if rule=='all8':return spent+a.units(C)<4000000*(k+1)
+    if rule=='after':return not losses or spent+(10-k)*a.units(C)<40000000
+    if rule=='flex':return not losses or spent+a.units(C)<40000000
+    if rule=='spare':return losses<1 or k==9 or B-C>=5-e.eps
+    if rule=='spot':return spot-e.cost(cap,1,fee)+e.eps>=.02
+    if rule=='narrow':return spread<=.01+e.eps
+    if rule=='size':return vol>=100-e.eps
+    if rule=='match':return spread<=.01+e.eps and vol>=100-e.eps
+    if rule=='switch':return not losses or (spread<=.01+e.eps and vol>=100-e.eps)
+    if rule=='cool':return True
+    assert not rule
+    return True
+def count(q,score,win,net=0):
+    q['n']+=1;q['wins']+=win;q['score']+=score;q['square']+=(score-win)**2;q['net']+=net
+def metrics(q):
+    n=q['n']
+    if not n:return {'n':0}
+    return dict(n=n,wins=q['wins'],score=a.money(q['score']/n),actual=a.money(q['wins']/n),gap=a.money((q['score']-q['wins'])/n),brier=a.money(q['square']/n),net=a.money(q['net']))
+def levels(vol,cap,spread,score,spot):
+    return ['all','thin' if vol<100 else 'deep','expensive' if cap>=.9 else 'cheap','tight' if spread<=.01+e.eps else 'wide','top' if score>=.99 else 'ordinary','spot_ok' if spot>=.95 else 'spot_low']
+class Ledger(a.Ledger):
+    def __init__(self,p,v,start):
+        super().__init__(p,v,start)
+        self.blocked=[];self.stages=defaultdict(Counter);self.policy_blocked=0
+    def propose(self,frames):
+        pick=super().propose(frames)
+        if not pick:return None
+        t,side,score,cap,vol,arr=pick
+        if t<=self.release:return pick
+        rule=self.v.get('rule')
+        if not rule:return pick
+        k=len(self.pref)%10
+        prev=self.pref[-k:] if k else []
+        if prev:assert prev[-1]['release_us']<t
+        losses=sum(q['gain']<0 for q in prev)
+        spent=sum(a.units(q['debit']) for q in prev)
+        b=frames[0][1];spot=frames[0][2][1];spot=spot if side=='up' else 1-spot
+        if not allow(rule,self.cash,e.cost(cap,5,self.r),k,spent,losses,b[3]-b[2],vol,spot,cap,self.r) or (
+           rule=='cool' and prev and prev[-1]['gain']<0 and t<self.release+900*U):
+            self.declined=True;self.skipped=True
+            return None
+        return pick
+    def assess(self,row,frame,pick,last):
+        # Diagnostics only. Called after a hypothetical attempt, before retry. Never mutates order state.
+        st,en,w,r=row
+        t,side,score,cap,vol,arr=pick
+        if t>=self.at+48*3600*U or last=='pending':return
+        n=len(self.pref)-int(last in ('positive','negative'))
+        if n>=10:return
+        if not self.seen_attempt and self.stats_on and w and r:
+            self.seen_attempt=True
+            win=int(w==side)
+            count(self.stages['opportunity'],score,win)
+            if last not in ('thin','budget'):
+                count(self.stages['affordable'],score,win)
+                if last in ('positive','negative') and a.proof(self.pref[-1],self.public_now,self.lag,self.v['mode']):
+                    count(self.stages['immediate'],score,win,self.pref[-1]['gain'])
+        if last!='budget' or self.cash_miss or not n:return
+        if cap*5+e.eps<self.p['amount'] or e.cost(cap,5,self.r)<=self.cash*.60+e.eps or self.lag not in arr:return
+        op=arr[self.lag];ask,size=e.offer(op,side);px=round(ask+self.p['slip'],6)
+        if px>cap+e.eps or size*self.p['depth']+e.eps<5:return
+        if self.v.get('paycap'):px=cap
+        fake={'price':px,'cap':cap,'q':5,'t':t//U}
+        if not a.proof(fake,self.public_now,self.lag,self.v['mode']):return
+        if op[0]+U>self.at+48*3600*U:return
+        loss=sum(z['gain']<0 for z in self.pref)
+        self.cash_miss=[n,loss,int(e.cost(cap,5,self.r)<=self.cash+e.eps),t//U,a.money(self.cash),a.money(e.cost(cap,5,self.r))]
+    def replay(self,row,frames,obs,public):
+        self.seen_attempt=False;self.cash_miss=None;self.skipped=False
+        super().replay(row,frames,obs,public)
+        if self.cash_miss and self.tags[-1] not in ('positive','negative','unknown'):self.blocked.append(self.cash_miss)
+        if self.skipped and len(self.tags)<=576:self.policy_blocked+=1
+        if self.tags[-1] not in ('positive','negative'):return
+        tr=self.pref[-1];t=tr['t']*U
+        frame=next(x for x in frames if x[0]==t)
+        b=frame[1];spot=frame[2][1];spot=spot if tr['side']=='up' else 1-spot
+        vol=e.offer(b,tr['side'])[1]
+        tr['pre']=[round(b[3]-b[2],6),round(vol,4),round(spot,6),round(tr['after']-tr['gain'],6)]
+        if self.stats_on and len(self.pref)<=10 and tr['release_us']<=self.at+48*3600*U:
+            prior=self.pref[:-1];loss=sum(t['gain']<0 for t in prior)
+            win=int(tr['gain']>0)
+            count(self.stages['settled'],tr['score'],win,tr['gain'])
+            if prior and prior[-1]['gain']<0 and loss==1:count(self.stages['next'],tr['score'],win,tr['gain'])
+            for key in levels(vol,tr['cap'],b[3]-b[2],tr['score'],spot):
+                section='before' if loss==0 else 'after' if loss==1 else 'later'
+                count(self.stages[section+'_'+key],tr['score'],win,tr['gain'])
+def desc(acc,o):
+    z=a.describe(acc,o)
+    ten=a.settled(acc,48)[:10];bad=[i+1 for i,t in enumerate(ten) if t['gain']<0]
+    first=bad[0] if bad else 0;second=bad[1] if len(bad)>1 else 0
+    z.update(l1=first,l2=second,b1=ten[first-1]['after'] if first else None,b2=ten[second-1]['after'] if second else None,
+        hit=len(acc.blocked),late=sum(x[0]==len(ten) and not z['pending'] for x in acc.blocked),
+        pct=sum(x[0]==len(ten) and x[2] and not z['pending'] for x in acc.blocked),rule=acc.policy_blocked)
+    z['why']='ok' if z['ok'] else 'many' if z['n']==10 and second else 'one' if z['n']==10 else 'open' if z['pending'] else 'percent' if z['pct'] else 'cash' if z['late'] else 'other'
+    if acc.v.get('debits')=='prefix':assert z['why']!='one'
+    if acc.v.get('rule')=='all8' and z['n']==10 and z['wins']>=8:assert z['ok']
+    return z
+def summary(d,p):
+    stats=a.stats(d,p)
+    tags=list(d)
+    for k,v in p['runs'].items():
+        for field,tags0,off in [('all',tags,p['offsets']),('main',tags,[0]),('earlier',tags[:7],p['offsets']),('later',tags[7:],p['offsets'])]:
+            x=[d[t][k][str(o)] for t in tags0 for o in off]
+            y=[d[t][v['reference']][str(o)] for t in tags0 for o in off]
+            bad=[z for z in x if z['l1']]
+            q=stats[k][field]
+            q.update(why=dict(Counter(z['why'] for z in x)),first=len(bad),second=sum(bool(z['l2']) for z in bad),
+                early=sum(z['l1']==1 for z in bad),resumed=sum(z['n']>z['l1'] for z in bad),
+                chance=sum(z['l1']<10 for z in bad),b1low=sum(z['b1']<7.5 for z in bad),b2low=sum(z['l2'] and z['b2']<5 for z in bad),
+                first_pass=sum(z['ok'] for z in bad),two_pass=sum(z['ok'] and z['n']-z['wins']==2 for z in bad),
+                two_done=sum(z['n']==10 and z['wins']==8 for z in bad),blocked=sum(bool(z['hit']) for z in x),
+                stalled1=sum(z['why'] in ('percent','cash') and not z['l2'] for z in x),stalled2=sum(z['why'] in ('percent','cash') and bool(z['l2']) for z in x),
+                saved2=sum((not b['ok']) and b['l2']>0 and a0['ok'] for a0,b in zip(x,y)),gaveup2=sum((not b['ok']) and b['l2']>0 and a0['n']<10 for a0,b in zip(x,y)),
+                second_fail=sum(z['l2']>0 and not z['ok'] for z in x),median1=median(z['b1'] for z in bad) if bad else None)
+    return stats
+
+def evaluate(panels,p):
+    assert os.environ['GITHUB_ACTIONS']=='true'
+    d={};last=-1;trades={};trace={};reasons={};miss={};tables=defaultdict(lambda:defaultdict(Counter))
+    for tag in sorted(panels,key=lambda t:panels[t]['rows'][0][0]):
+        panel=panels[tag];begin=panel['rows'][0][0]
+        assert last<=begin and len(panel['rows'])==864 and (len(d)>=7)==(begin>=p['validation_at']*U)
+        accounts={(name,off):Ledger(p,v,begin+off*3600*U) for name,v in p['runs'].items() for off in p['offsets']}
+        for (key,o),acc in accounts.items():acc.stats_on=o==0 and key in p['record']
+        for i,(st,en,w,r,src) in enumerate(panel['rows']):
+            assert st==begin+i*300*U and en==st+300*U
+            frames=[(t,b,v,{int(k):a1 for k,a1 in arr.items()}) for t,b,v,arr,_ in src]
+            assert all(x[0]<y[0] for x,y in zip(frames,frames[1:]))
+            obs=h.annotations(frames,en,p);public={t:pr for t,b,v,arr,pr in src}
+            seq=[fr for fr in frames if fr[0]>=en-p['start']*U]
+            for (name,off),acc in accounts.items():
+                if i<off*12 or off and i>=(off+48)*12:continue
+                acc.replay((st,en,w,r),seq,obs,public)
+            last=en
+        d[tag]={k:{str(o):desc(accounts[k,o],o) for o in p['offsets']} for k in p['runs']}
+        trades[tag]={};trace[tag]={};reasons[tag]={};miss[tag]={}
+        for k in p['record']:
+            z=accounts[k,0]
+            trades[tag][k]=[a.trade(t)+t['pre'] for t in z.pref[:10]]
+            trace[tag][k]=[p['codes'].index(mark) for mark in z.tags]
+            reasons[tag][k]=dict(Counter(z.tags[:576]))
+            miss[tag][k]=z.blocked[:4]
+            for scope in ['all','later' if begin>=p['validation_at']*U else 'earlier']:
+                for b,q in z.stages.items():tables[k+'_'+scope][b].update(q)
+    result={k:{b:metrics(q) for b,q in row.items()} for k,row in tables.items()}
+    return dict(blocks=d,summary=summary(d,p),joint=c.joint(d,p['sets']),stages=result,trades=trades,trace=trace,reasons=reasons,miss=miss,matched_prefix=True,guarded=True)
+
+def verify(p):
+    assert a.verify(p)
+    assert allow('same',10,3.75,0,0,0,.01,50,.95,.72,.05)
+    assert not allow('same',10,3.76,0,0,0,.01,50,.95,.72,.05)
+    assert allow('same',10,4,9,0,0,.01,50,.95,.72,.05)
+    assert not allow('after',9,4.1,9,36000000,1,.01,50,.95,.72,.05)
+    assert not allow('all8',10,4,0,0,0,.01,50,.95,.72,.05)
+    st=10**15
+    def fill(acc,st,w,price):
+        end=st+300*U;t=end-120*U
+        fr=(t,[t,t,price-.01,price,100.,100.],(.995,.90),{1:[t+U,t+U,price-.01,price,100.,100.]})
+        acc.replay((st,end,w,end+900*U),[fr],h.annotations([fr],end,p),{t:{'1':[[price,5]]}})
+    for outcome in ['up','down']:
+        zz=Ledger(p,p['runs']['prefix1'],st);zz.stats_on=True
+        fill(zz,st,outcome,.88)
+        assert len(zz.pref)==1
+        fill(zz,st+300*U,'up',.88)
+        assert zz.tags[-1]=='pending'
+        fill(zz,st+1500*U,'up',.88)
+        assert len(zz.pref)==(1 if outcome=='down' else 2)
+        assert bool(zz.blocked)==(outcome=='down')
+        if outcome=='down':assert zz.blocked[0][2]==1
+        aa=Ledger(p,p['runs']['same1'],st);aa.stats_on=False
+        fill(aa,st,outcome,.88)
+        assert not aa.pref
+    return True
