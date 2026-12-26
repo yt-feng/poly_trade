@@ -8,6 +8,7 @@ class Track(e.Ledger):
     def __init__(self,p,v,start,stop=False):
         super().__init__({**p,**v},'primary',start)
         self.v=v
+        if v.get("late"):self.lag=p["slow"]
         self.stop=stop
         self.events=Counter()
         self.tags=[]
@@ -112,10 +113,10 @@ def replay(root,source,p,stats):
     import milli
     trades={};obs={};runs={}
     begin=milli.epoch(p['days'][0])*U
-    for name in ('anchor','rolling','delayed'):
+    for name in ('anchor','rolling','delayed','intersection'):
         obs[name]=Counter()
         runs[name]={}
-        for offset in ([0,12,24] if name=='anchor' else [0]):
+        for offset in ([0,6,12,18,24] if name=='rolling' else [0]):
             start=begin+offset*3600*U
             group=runs[name][offset]={}
             for k,v in p['profiles'].items():
@@ -123,10 +124,16 @@ def replay(root,source,p,stats):
     for i,item in enumerate(milli.days(root,source,p,trades,stats)):
         st,en,w,rec,book,spots,feeds=item
         assert st==begin+i*300*U and en==st+300*U
-        for name,seq in feeds.items():
-            if name not in runs:continue
+        common={}
+        for name in ('rolling','anchor','delayed','intersection'):
+            seq=feeds[name if name!='intersection' else 'anchor']
             row=(st,en,w,rec,book,spots,seq)
-            frames=e.frames(row,{**p,'step':1})
+            if name=='intersection':
+                valid={f[0] for f in common['rolling']}
+                frames=[f for f in common['anchor'] if f[0] in valid]
+            else:
+                frames=e.frames(row,{**p,'step':1})
+                common[name]=frames
             o=obs[name];o['markets']+=1;o['before48' if i<576 else 'after48']+=int(bool(frames))
             o['labels']+=int(w in ('up','down'));o['book']+=int(bool(book));o['valid']+=int(bool(frames));o['frames']+=len(frames)
             for offset,group in runs[name].items():
@@ -142,7 +149,7 @@ def replay(root,source,p,stats):
             for k,(m,halt) in g.items():
                 assert halt.pref==m.pref[:p['n']]
                 assert len(halt.tags)==len(m.tags)==(576 if offset else 864)
-                detailed=key=='anchor'
+                detailed=key=='rolling' or (key in ('intersection','anchor') and k in ('fast60','fastresize60'))
                 z=m.summarize(trades,detailed,48 if offset else 72)
                 z['stop48']=halt.totals(48)
                 z['stop_end']=halt.totals(48 if offset else 72)
@@ -152,7 +159,7 @@ def replay(root,source,p,stats):
                     for tag in m.tags:codes.setdefault(tag,chr(65+len(codes)))
                     z['trace']=''.join(codes[tag] for tag in m.tags)
                 else:
-                    z={x:z[x] for x in ('first_cash','first_hours','first_supported','target','stop48')}
+                    z={x:z[x] for x in ('first_cash','first_hours','first_supported','target','stop48','horizon','ex_best')}
                 results[k]=z
     return dict(blocks=out,codes=codes,observations=obs,quality=stats,matched_prefix=True)
 def run(root,config,source):

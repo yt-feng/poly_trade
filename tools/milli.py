@@ -132,12 +132,12 @@ def tick_records(db,files,market,stats):
             t=st*1000+sec*1000
             i=int(np.searchsorted(r,t,'right'))-1
             if i>=0:slots.add(i)
-            target=t+1000
-            j=int(np.searchsorted(r,target))
-            while j<n and r[j]<=target+1000:
-                if x[j]>=target or x[j]<=0:
-                    slots.add(j);break
-                j+=1
+            for target in (t+1000,t+2000):
+                j=int(np.searchsorted(r,target))
+                while j<n and r[j]<=target+1000:
+                    if x[j]>=target or x[j]<=0:
+                        slots.add(j);break
+                    j+=1
         for tr,num,tx,bd,ad in snapshots:
             if st*1000+230000<=tr<(st+300)*1000:
                 bb=max(bd,default=0);aa=min(ad,default=0)
@@ -264,7 +264,7 @@ def prices(db,files,market,stats,carry):
     end=max(market)+300
     carry[:]=[{k:v for k,v in data.items() if k>=end-125} for data in (raw,native)]
     def lookup(seq,st):return slicer(seq,st)
-    return spots,dict(native=entries(native),rolling=entries(rolling),anchor=entries(anchored),anchor2=entries(anchored2),delayed=entries(slow)),lookup
+    return spots,dict(native=entries(native),rolling=entries(rolling),anchor=entries(anchored),anchor2=entries(anchored2),delayed=entries({t:(max(rx,(t+3)*U),price) for t,(rx,price) in rolling.items()})),lookup
 
 def days(root,source,p,trades,reports):
     carry=[{},{}]
