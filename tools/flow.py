@@ -61,10 +61,17 @@ class Ledger(c.Portfolio):
             tr=self.pref[-1]
             t=tr['t']*U
             side,cap=prev[t]
-            assert tr['side']==side and tr['cap']==cap and tr['price']<=tr['cap']+e.eps
+            assert tr['side']==side and tr['cap']<=cap+e.eps and tr['price']<=tr['cap']+e.eps
+            if self.v.get('quote_rule'):
+                from terms import adjusted
+                k=(len(self.pref)-1)%10
+                earlier=self.pref[-1-k:-1]
+                if earlier:assert earlier[-1]['release_us']<t
+                assert tr['cap']==adjusted(self.v,side,cap,tr['raw_spot'],feature[t],earlier,self.failed_caps,self.r,self.p['edge'])
+            else:assert tr['cap']==cap
             tr['orig']=cap
             tr['feature']=[round(x,7) if x is not None else None for x in feature[t]]
-            tr['support']=sum(vol for px,vol in public[t].get(str(self.lag),[]) if px<=cap+e.eps)>=tr['q']-e.eps
+            tr['support']=sum(vol for px,vol in public[t].get(str(self.lag),[]) if px<=tr['cap']+e.eps)>=tr['q']-e.eps
             tr['later']=int(self.declined)
             if self.declined:self.events['bought_after']+=1
         self.tags.append(outcome)

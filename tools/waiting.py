@@ -51,10 +51,12 @@ def evaluate(panels,p):
         assert q['base']+q['gained']-q['lost']==q['wait']
         totals[str(i)]=a.clean(q)
     g['waiting']=totals
-    return g
+    import terms
+    return terms.finish(g,p)
 def verify(p):
     q={**p,'runs':{**p['runs'],**p['verification_only']}}
-    assert r.verify(q)
+    import terms
+    assert r.verify(q) and terms.verify(q,r,a)
     tr={'price':.84,'cap':.84,'t':1,'q':5,'evidence_price':.81}
     public={a.U:{'1':[[.82,5]]}}
     assert not a.proof(tr,public,1,'paid') and a.proof(tr,public,1,'cap')
@@ -64,7 +66,7 @@ def verify(p):
     fr=(t,[t,t,.84,.85,100.,100.],(.995,.90),{1:arr})
     for key,price in [('prefix1',.81),('cent1',.82),('limit1',.86)]:
         for px in [.81,.82]:
-            account=r.Ledger(p,p['runs'][key],st)
+            account=r.Ledger(p,q['runs'][key],st)
             account.stats_on=True
             account.replay((st,end,'up',end+900*a.U),[fr],a.h.annotations([fr],end,p),{t:{'1':[[px,5]]}})
             assert bool(account.pref)==(px==.81)

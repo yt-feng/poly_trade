@@ -91,7 +91,7 @@ class Ledger(a.Ledger):
             win=int(tr['gain']>0)
             count(self.stages['settled'],tr['score'],win,tr['gain'])
             if prior and prior[-1]['gain']<0 and loss==1:count(self.stages['next'],tr['score'],win,tr['gain'])
-            for key in levels(vol,tr['cap'],b[3]-b[2],tr['score'],spot):
+            for key in levels(vol,tr['orig'],b[3]-b[2],tr['score'],spot):
                 section='before' if loss==0 else 'after' if loss==1 else 'later'
                 count(self.stages[section+'_'+key],tr['score'],win,tr['gain'])
 def desc(acc,o):
@@ -127,7 +127,8 @@ def summary(d,p):
 def evaluate(panels,p):
     assert os.environ['GITHUB_ACTIONS']=='true'
     import waiting
-    byday={}
+    import terms
+    byday={};effects={}
     d={};last=-1;trades={};trace={};reasons={};miss={};tables=defaultdict(lambda:defaultdict(Counter))
     for tag in sorted(panels,key=lambda t:panels[t]['rows'][0][0]):
         panel=panels[tag];begin=panel['rows'][0][0]
@@ -145,18 +146,19 @@ def evaluate(panels,p):
                 acc.replay((st,en,w,r),seq,obs,public)
             last=en
         d[tag]={k:{str(o):desc(accounts[k,o],o) for o in p['offsets']} for k in p['runs']}
+        effects[tag]=terms.evaluate(a,accounts,d[tag],p)
         byday[tag]=waiting.compare(accounts,d[tag],p,tag)
         trades[tag]={};trace[tag]={};reasons[tag]={};miss[tag]={}
         for k in p['record']:
             z=accounts[k,0]
-            trades[tag][k]=[a.trade(t)+t['pre'] for t in z.pref[:10]]
+            trades[tag][k]=[a.trade(t)+t['pre']+[t['orig'],int(t['retry_true']),t['failed_cap'],t.get('evidence_price',t['price'])] for t in z.pref[:10]]
             trace[tag][k]=[p['codes'].index(mark) for mark in z.tags]
             reasons[tag][k]=dict(Counter(z.tags[:576]))
             miss[tag][k]=z.blocked[:4]
             for scope in ['all','later' if begin>=p['validation_at']*U else 'earlier']:
                 for b,q in z.stages.items():tables[k+'_'+scope][b].update(q)
     result={k:{b:metrics(q) for b,q in row.items()} for k,row in tables.items()}
-    return dict(byday=byday,blocks=d,summary=summary(d,p),joint=c.joint(d,p['sets']),stages=result,trades=trades,trace=trace,reasons=reasons,miss=miss,matched_prefix=True,guarded=True)
+    return dict(effects=effects,byday=byday,blocks=d,summary=summary(d,p),joint=c.joint(d,p['sets']),stages=result,trades=trades,trace=trace,reasons=reasons,miss=miss,matched_prefix=True,guarded=True)
 
 def verify(p):
     assert a.verify(p)

@@ -31,6 +31,16 @@ class Ledger(h.Account):
             k=len(self.pref)%10
             prev=self.pref[-k:] if k else []
             if prev:assert prev[-1]['release_us']<t
+            if self.v.get('quote_rule'):
+                from terms import adjusted
+                x=frames[0][2][1];spot=x if side=='up' else 1-x
+                adjusted_cap=adjusted(self.v,side,cap,spot,self.feature[t],prev,self.failed_caps,self.r,self.p['edge'])
+                if adjusted_cap is None:
+                    self.declined=True
+                    return None
+                assert 0<adjusted_cap<=cap+e.eps
+                cap=adjusted_cap
+                pick=t,side,score,cap,vol,arr
             if not debit_limit(cap,self.r,prev,rule):
                 self.declined=True;self.screened=True
                 return None

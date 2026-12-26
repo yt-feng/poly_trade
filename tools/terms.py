@@ -1,0 +1,105 @@
+"""Decision-only transforms; accounting only after replay."""
+from collections import Counter
+import engine as e
+import flow
+U=e.U
+
+def adjusted(v,side,cap,spot,features,prior,failed,r,margin):
+    policy=v['quote_rule']
+    assert len(prior)<10
+    loss=any(x['gain']<0 for x in prior)
+    adverse=flow.avoid('jointq',features)
+    soft=spot+e.eps<e.cost(cap,1,r)+margin
+    if loss and ((policy in ('book','pair') and adverse) or (policy in ('spot','dual') and soft) or (policy=='union' and (soft or adverse))):
+        return None
+    cut=0.
+    if policy in ('one','deeper','frozen'):cut=v['delta']
+    if (policy=='rich' and cap>=v['pivot']) or (loss and policy=='post') or (loss and policy=='weak' and adverse) or (loss and policy=='cautious' and soft):cut=v['delta']
+    bound=round(cap-cut,6)
+    if side in failed and policy in ('stick','pair','dual','union','first'):
+        if policy=='first':return None
+        bound=min(bound,failed[side][0])
+    if bound<=0:return None
+    return bound
+
+def evaluate(a,accounts,d,p):
+    out={}
+    for key,v in p['runs'].items():
+        row=Counter()
+        ref=v['reference']
+        for o in p['offsets']:
+            base,acc=accounts[ref,o],accounts[key,o]
+            x,y=d[ref][str(o)],d[key][str(o)]
+            row.update(a.link(base,acc,[x,y]))
+            left,right=(a.settled(q,48)[:10] for q in (base,acc))
+            if v.get('quote_rule') in ('book','spot','weak','cautious','post'):
+                n=x['l1'] or len(left)
+                assert len(right)>=n
+                assert [a.trade(t) for t in left[:n]]==[a.trade(t) for t in right[:n]]
+                if not x['l1']:assert x['free']==y['free'] and x['n']==y['n']
+            if x['l2']:
+                row['repeat_saved']+=int(not y['l2'])
+                row['repeat_saved_done']+=int(not y['l2'] and y['n']==10)
+            row['new_repeat']+=int(not x['l2'] and bool(y['l2']))
+            if not o:
+                row['main_slots']+=len(right)
+                for j,t in enumerate(right):
+                    for k in ('all','retry' if t['retry_true'] else 'initial','cut' if t['cap']<t['orig']-e.eps else 'unchanged','post' if sum(b['gain']<0 for b in right[:j])==1 else 'other','vulnerable' if t['price']>t['orig']-.01+e.eps else 'survive'):
+                        row[k+'_n']+=1;row[k+'_wins']+=int(t['gain']>0)
+                        row[k+'_net']+=t['gain'];row[k+'_paid']+=t['price']
+                    if t['retry_true'] and t['cap']>t['failed_cap']+e.eps:
+                        row['raised']+=1;row['raised_net']+=t['gain']
+            for changed,old in ((False,left),(True,right)):
+                labs={t['start'] for t in (left if changed else right)}
+                name='added' if changed else 'removed'
+                for t in old:
+                    if t['start'] not in labs:
+                        row[name+'_won']+=int(t['gain']>0)
+                        row[name+'_pnl']+=t['gain']
+        out[key]=a.clean(row)
+    return out
+
+def finish(g,p):
+    more={}
+    for k in p['runs']:
+        z=Counter()
+        for row in g['effects'].values():z.update(row[k])
+        assert abs(z['change']-z['pending_delta']-sum(z[t+'_net'] for t in ('same','shifted','switched','gone','new')))<.0001
+        if p['runs'][k].get('quote_rule') in ('stick','pair','dual','union'):assert z['raised']==0
+        more[k]=dict(z)
+    g['totals']={k:{f:round(val,6) for f,val in z.items()} for k,z in more.items()}
+    return g
+
+def verify(p,r,a):
+    st=10**15;en=st+300*U;t=en-120*U
+    def fr(t,ask,late,down=False):
+        def book(u,px):
+            return [u,u,round(1-px if down else px-.01,6),round(1-px+.01 if down else px,6),110.,100.]
+        return (t,book(t,ask),(.005,.1) if down else (.995,.90),{1:book(t+U,late)})
+    def play(v,frames,px,down=False):
+        z=r.Ledger(p,v,st);z.stats_on=True
+        pub={f[0]:{'1':[[px,2],[px,3]]} for f in frames}
+        z.replay((st,en,'down' if down else 'up',en+900*U),frames,a.h.annotations(frames,en,p),pub)
+        return z
+    v=p['runs']['cool1']
+    for down in [False,True]:
+        for cut in (0,.01,.02):
+            plan={**v,'quote_rule':'one','delta':cut}
+            for late in (.83,.84,.85):
+                x=play(plan,[fr(t,.85,late,down)],.80,down)
+                assert bool(x.pref)==(late+.01<=.86-cut+e.eps)
+                if x.pref:
+                    tr=x.pref[0];assert abs(tr['price']-late-.01)<e.eps and abs(tr['cap']-.86+cut)<e.eps
+            assert not play(plan,[fr(t,.85,.80,down)],.82,down).pref
+    fs=[fr(t,.84,.86),fr(t+U,.85,.80),fr(t+2*U,.86,.86)]
+    assert play(v,fs,.80).pref[-1]['cap']==.87
+    lock={**v,'quote_rule':'stick'}
+    assert not play(lock,fs,.80).pref
+    x=play(lock,[*fs,fr(t+4*U,.86,.84)],.80)
+    assert x.pref[-1]['cap']==.85 and x.pref[-1]['t']==t//U+4
+    feat=(-.5,-100,0,0,0)
+    guard={**v,'quote_rule':'book'}
+    assert adjusted(guard,'up',.89,.75,feat,[],{},.05,.02)==.89
+    assert adjusted(guard,'up',.89,.75,feat,[{'gain':-3}],{},.05,.02) is None
+    return True
+

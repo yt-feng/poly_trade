@@ -21,6 +21,7 @@ class Track(e.Ledger):
         if not frames:return 'no_frame'
         if self.v['cadence']!='fast' and not any((row[1]-f[0])%(self.p['step']*U)==0 for f in frames):return 'no_frame' 
         p=self.p; v=self.v
+        self.failed_caps={}
         wait=-1;tries=0;last='no_signal'
         for frame in frames:
             t,b,f,arr=frame
@@ -93,6 +94,14 @@ class Track(e.Ledger):
                 assert base_price is not None and base_price<=tr['price']+e.eps
                 assert abs(tr['price']-min(cap,base_price+v['charge_pad']))<e.eps
                 tr['evidence_price']=base_price
+            if last in ('positive','negative'):
+                prior=self.failed_caps.get(s)
+                tr=self.pref[-1]
+                assert abs(tr['cap']-cap)<e.eps and (not prior or t>prior[1])
+                tr.update(raw_spot=w,retry_true=bool(prior),failed_cap=prior[0] if prior else None)
+            if last in ('price','depth'):
+                assert t<arr[self.lag][0]
+                self.failed_caps[s]=(cap,arr[self.lag][0])
             if hasattr(self,'assess'):self.assess(row,frame,picked,last)
             if last=='budget':
                 self.events['notional_min' if cap*p['min_qty']+e.eps<self.amt else 'cash_cap']+=1
