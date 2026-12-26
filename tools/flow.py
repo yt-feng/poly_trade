@@ -35,26 +35,24 @@ def avoid(flag,f):
     if flag=='either':return a or b
     raise ValueError('guard')
 
-def weighted(b,side):
-    bid,ask,B,A=orient(b,side)
-    return (ask*B+bid*A)/(B+A)
-
 class Ledger(c.Portfolio):
     def propose(self,frames):
         pick=super().propose(frames)
-        if not pick or not self.v.get('test'):return pick
+        if not pick:return None
+        if self.v.get('clock'):
+            now,_,score,cap,_,_=pick
+            first=self.end_us-now==self.p['first']*U
+            high=cap>=self.p['rich']-e.eps
+            mode=self.v['clock']
+            veto=(mode=='early' and not first or mode=='high_only' and not (first and high) or
+                  mode=='late' and first or mode=='first_high' and high and not first or
+                  mode=='exclude_first_high' and high and first or mode=='omit_rich' and high)
+            if self.v.get('boost') and not first and score<self.p['original']:veto=True
+            if veto:
+                self.declined=True
+                return None
+        if not self.v.get('test'):return pick
         t,side,s,cap,_,_=pick
-        if self.v.get('recover'):
-            value=weighted(frames[0][1],side)
-            if side in self.anchors and value<self.anchors[side]-e.eps:
-                self.declined=True
-                return None
-            if cap>=self.p['rich']-e.eps and avoid(self.v['test'],self.feature[t]):
-                self.anchors.setdefault(side,value-self.feature[t][2])
-                self.declined=True
-                return None
-            self.anchors.pop(side,None)
-            return pick
         if not self.v.get('allprice') and cap<self.p['rich']-e.eps and side not in self.stay:return pick
         if side in self.stay or avoid(self.v['test'],self.feature[t]):
             self.declined=True
@@ -63,7 +61,7 @@ class Ledger(c.Portfolio):
         return pick
 
     def book(self,row,frames,prev,public,feature):
-        self.stay=set();self.anchors={}
+        self.stay=set()
         self.declined=False
         self.feature=feature
         self.prev=prev
@@ -172,16 +170,8 @@ def evaluate(panels,p):
                 groups=['total','rich' if high else 'lower']
                 if high:
                     f=feat[t]
-                    left=(en-t)//U
-                    if f[1] is None:groups+=['no_prior','boundary' if left==p['first'] else 'gap']
-                    if f[1] is not None:
-                        if avoid('joint',f) and avoid('jointq',f):groups+=['concur']
-                        elif avoid('joint',f):groups+=['weighted_only']
-                        elif avoid('jointq',f):groups+=['queue_only']
-                        else:groups+=['retained']
-                        if abs(f[3])<1e-8 and abs(f[4])<1e-8:groups+=['flat_out' if avoid('joint',f) else 'flat_in']
-                        else:groups+=['moved_out' if avoid('joint',f) else 'moved_in']
-                    if f[1] is None:pass
+                    groups+=['boundary' if en-t==p['first']*U else 'away']
+                    if f[1] is None:groups+=['no_prior']
                     else:groups+=['paired','repeat' if same[t] else 'refreshed']
                     for flag in p['tests']:
                         groups.append(flag+('_out' if avoid(flag,f) else '_in'))
@@ -222,13 +212,10 @@ def verify(p):
         v=a.propose([frames[-1]]);q=a.propose([altered[1]])
         if key=='joint':assert v is None and q is None
         else:assert v[:5]==q[:5]
-    more=Ledger(p,p['profiles']['recover'],t-255*U)
-    more.stay=set();more.anchors={};more.feature=ft;more.prev=pp
-    assert more.propose([frames[1]]) is None
-    tt=t+U;bp=[tt,tt,.93,.94,200.,50.]
-    more.feature[tt]=features(bp,b,'up')
-    assert more.propose([(tt,bp,(.99,.99),{})]) is None
-    tt+=U;bp2=[tt,tt,.94,.95,190.,40.]
-    more.feature[tt]=features(bp2,bp,'up')
-    assert more.propose([(tt,bp2,(.99,.99),{})]) is not None
+    for mode,case in [('first_high',(True,False)),('away',(False,True)),('early',(True,False))]:
+        for second,allowed in enumerate(case):
+            entry=Ledger(p,p['profiles'][mode],t-245*U)
+            entry.end_us=t+(p['first']-second)*U
+            entry.declined=False
+            assert bool(entry.propose([frames[1]]))==allowed
     return True
