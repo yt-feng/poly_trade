@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: public-replay-1227-23
+  group: public-replay-1227-24
   cancel-in-progress: false
 jobs:
   combine:
@@ -15,7 +15,7 @@ jobs:
       actions: read
       contents: read
     runs-on: ubuntu-latest
-    timeout-minutes: 17
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,7 +32,7 @@ jobs:
           path: handoff/
       - name: Verify clocks and seal results
         env:
-          PLAN: ${{ secrets.REVIEW_PLAN_1227_23 }}
+          PLAN: ${{ secrets.REVIEW_PLAN_1227_24 }}
           RECIPIENT: ${{ vars.QUALITY_FIRST_RECIPIENT_ID }}
         run: python tools/archive_grid_review.py combine
       - uses: actions/upload-artifact@v4

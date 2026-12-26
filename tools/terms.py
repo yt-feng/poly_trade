@@ -96,12 +96,12 @@ def finish(g,p):
         if p['runs'][k].get('quote_rule') in ('stick','pair','dual','union'):assert z['raised']==0
         more[k]=dict(z)
     g['totals']={k:{f:round(val,6) for f,val in z.items()} for k,z in more.items()}
-    def pairs(tagset,profile):
+    def pairs(tagset,profile,base):
         q=Counter()
         for t in tagset:
             for off in p['offsets']:
                 outcomes=[]
-                for variant in ('cool',profile):
+                for variant in (base,profile):
                     group=[g['blocks'][t][k][str(off)] for k in p['sets'][variant+'18']]
                     outcomes.append(all(z['ok'] for z in group))
                     q[variant+'_all']+=int(outcomes[-1])
@@ -112,12 +112,15 @@ def finish(g,p):
                 q['same']+=int(all(outcomes))
         return {n:round(x,6) for n,x in q.items()}
     g['paired']={}
-    for k in p['contrast_keys']:
-        z={'total':pairs(g['blocks'],k)}
-        z.update({tag:pairs([tag],k) for tag in g['blocks']})
-        assert z['total'][k+'_all']==g['joint'][k+'18']['all']['passed']
-        assert z['total']['cool_all']==g['joint']['cool18']['all']['passed']
-        g['paired'][k]=z
+    for base,k in p['contrast_keys']:
+        z={'total':pairs(g['blocks'],k,base)}
+        z.update({tag:pairs([tag],k,base) for tag in g['blocks']})
+        for variant in (base,k):
+            assert z['total'][variant+'_all']==g['joint'][variant+'18']['all']['passed']
+        g['paired'][base+'-'+k]=z
+    for key in ('effects','stages','byday','miss'):g.pop(key,None)
+    for row in g['trace'].values():
+        for k,v in row.items():row[k]=''.join(format(i,'x') for i in v)
     return g
 
 def verify(p,r,a):
@@ -165,5 +168,13 @@ def verify(p,r,a):
                 v={'quote_rule':name,'pivot':.9,'delta':.01}
                 expected=(top or bool(before)) if name=='either' else (top and bool(before))
                 assert abs(adjusted(v,'up',cap,.93,feat,before,{},.05,.02)-(cap-.01*int(expected)))<e.eps
+    import sizing
+    assert sizing.verify()
+    v={**p['runs']['cool1'],'sizing':True,'clip':True,'charge_pad':1.}
+    for down in (False,True):
+        assert not play(v,[fr(t,.91,.89,down)],.81,down).pref
+        assert not play(v,[fr(t,.91,.83,down)],.85,down).pref
+        pos=play(v,[fr(t,.91,.83,down)],.84,down).pref[0]
+        assert pos['cap']==pos['price']==.89 and pos['evidence_price']==.84
     return True
 

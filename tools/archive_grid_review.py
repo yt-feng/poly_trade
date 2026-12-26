@@ -16,7 +16,7 @@ def run(stage):
     wire=base64.b64decode(os.environ.pop('PLAN').strip(),validate=True)
     key=wire[:32]
     raw=zlib.decompress(wire[32:])
-    cfg=vault.load_json_bytes(raw,115000)
+    cfg=vault.load_json_bytes(raw,195000)
     assert cfg['repository']==os.environ['GITHUB_REPOSITORY'] and cfg['commit']==os.environ['GITHUB_SHA']
     assert cfg['source']['labels']['dataset']=='RabbitGo777/polymarket-updown-10s'
     assert cfg['source']['daily']['dataset']=='Fahri-5/updown-5m-polymarket-raw'
@@ -46,7 +46,7 @@ def run(stage):
         panels[tag]=d
     result=c.evaluate(panels,p)
     doc=dict(checks=pre,version=1,source=cfg['source'],run=os.environ['GITHUB_RUN_ID'],commit=cfg['commit'],config=digest,
-      result={'overlap':result},live_orders_enabled=False,actual_fills=0,verified_canary_fills=0)
+      result={'budget':result},live_orders_enabled=False,actual_fills=0,verified_canary_fills=0)
     out=Path('sealed-delivery')
     out.mkdir(mode=0o700)
     vault.write_new(out/'part-0000.vault',vault.seal(vault.canonical(doc),recipient,rid))

@@ -62,13 +62,24 @@ class Ledger(c.Portfolio):
             t=tr['t']*U
             side,cap=prev[t]
             assert tr['side']==side and tr['cap']<=cap+e.eps and tr['price']<=tr['cap']+e.eps
+            adjusted_cap=cap
             if self.v.get('quote_rule'):
                 from terms import adjusted
                 k=(len(self.pref)-1)%10
                 earlier=self.pref[-1-k:-1]
                 if earlier:assert earlier[-1]['release_us']<t
-                assert tr['cap']==adjusted(self.v,side,cap,tr['raw_spot'],feature[t],earlier,self.failed_caps,self.r,self.p['edge'],self.context[t][side])
-            else:assert tr['cap']==cap
+                adjusted_cap=adjusted(self.v,side,cap,tr['raw_spot'],feature[t],earlier,self.failed_caps,self.r,self.p['edge'],self.context[t][side])
+            if self.v.get('sizing') or self.v.get('debits')=='prefix':
+                import sizing
+                k=(len(self.pref)-1)%10
+                earlier=self.pref[-1-k:-1]
+                origin=self.pref[-2-k]['release_us'] if len(self.pref)>k+1 else self.at
+                if earlier:assert earlier[-1]['release_us']<t
+                assert adjusted_cap is not None
+                check,tr['accounting']=sizing.choose(self.v,self.r,adjusted_cap,earlier,t,origin,True)
+                assert check==tr['cap'] and tr['accounting'][1]+tr['accounting'][4]<tr['accounting'][2]
+                assert tr['debit']<=(tr['after']-tr['gain'])*self.p['fraction']+e.eps
+            else:assert tr['cap']==adjusted_cap
             tr['orig']=cap
             tr['feature']=[round(x,7) if x is not None else None for x in feature[t]]
             tr['support']=sum(vol for px,vol in public[t].get(str(self.lag),[]) if px<=tr['cap']+e.eps)>=tr['q']-e.eps

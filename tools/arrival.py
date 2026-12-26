@@ -41,7 +41,16 @@ class Ledger(h.Account):
                 assert 0<adjusted_cap<=cap+e.eps
                 cap=adjusted_cap
                 pick=t,side,score,cap,vol,arr
-            if not debit_limit(cap,self.r,prev,rule):
+            if self.v.get('sizing'):
+                import sizing
+                assert rule=='prefix'
+                origin=self.pref[-1-k]['release_us'] if len(self.pref)>k else self.at
+                cap=sizing.choose(self.v,self.r,cap,prev,t,origin)
+                if cap is None:
+                    self.declined=True;self.screened=True
+                    return None
+                pick=t,side,score,cap,vol,arr
+            elif not debit_limit(cap,self.r,prev,rule):
                 self.declined=True;self.screened=True
                 return None
         stable=self.v.get('repeat')

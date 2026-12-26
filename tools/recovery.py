@@ -104,6 +104,10 @@ def desc(acc,o):
     z['why']='ok' if z['ok'] else 'many' if z['n']==10 and second else 'one' if z['n']==10 else 'open' if z['pending'] else 'percent' if z['pct'] else 'cash' if z['late'] else 'other'
     if acc.v.get('debits')=='prefix':assert z['why']!='one'
     if acc.v.get('rule')=='all8' and z['n']==10 and z['wins']>=8:assert z['ok']
+    if acc.v.get('sizing'):
+        z['cut']=sum(t['cap']+e.eps<t['accounting'][0] for t in ten)
+        z['over']=sum(t['accounting'][1]+t['accounting'][4]>=4500000*j for j,t in enumerate(ten,1))
+        z['used']=sum(t['accounting'][1]+a.units(t['debit'])>=4500000*j for j,t in enumerate(ten,1))
     return z
 def summary(d,p):
     stats=a.stats(d,p)
@@ -124,15 +128,13 @@ def summary(d,p):
                 second_fail=sum(z['l2']>0 and not z['ok'] for z in x),median1=median(z['b1'] for z in bad) if bad else None)
     return stats
 
-def evaluate(panels,p):
-    assert os.environ['GITHUB_ACTIONS']=='true'
-    import waiting
-    import terms
-    byday={};effects={}
-    d={};last=-1;trades={};trace={};reasons={};miss={};tables=defaultdict(lambda:defaultdict(Counter))
-    for tag in sorted(panels,key=lambda t:panels[t]['rows'][0][0]):
+
+def one_block(tag):
+        import waiting,terms
+        panels,p=_panel_data
+        d={};effects={};byday={};trades={};trace={};reasons={};miss={}
         panel=panels[tag];begin=panel['rows'][0][0]
-        assert last<=begin and len(panel['rows'])==864 and (len(d)>=7)==(begin>=p['validation_at']*U)
+        assert len(panel['rows'])==864
         accounts={(name,off):Ledger(p,v,begin+off*3600*U) for name,v in p['runs'].items() for off in p['offsets']}
         for (key,o),acc in accounts.items():acc.stats_on=o==0 and key in p['record']
         for i,(st,en,w,r,src) in enumerate(panel['rows']):
@@ -151,12 +153,30 @@ def evaluate(panels,p):
         trades[tag]={};trace[tag]={};reasons[tag]={};miss[tag]={}
         for k in p['record']:
             z=accounts[k,0]
-            trades[tag][k]=[a.trade(t)+t['pre']+[t['orig'],int(t['retry_true']),t['failed_cap'],t.get('evidence_price',t['price'])] for t in z.pref[:10]]
+            trades[tag][k]=[a.trade(t)+t['pre']+[t['orig'],int(t['retry_true']),t['failed_cap'],t.get('evidence_price',t['price'])]+t['accounting'] for t in z.pref[:10]]
             trace[tag][k]=[p['codes'].index(mark) for mark in z.tags]
             reasons[tag][k]=dict(Counter(z.tags[:576]))
             miss[tag][k]=z.blocked[:4]
-            for scope in ['all','later' if begin>=p['validation_at']*U else 'earlier']:
-                for b,q in z.stages.items():tables[k+'_'+scope][b].update(q)
+        return d,effects,byday,trades,trace,reasons
+
+def evaluate(panels,p):
+    assert os.environ['GITHUB_ACTIONS']=='true'
+    import waiting
+    import terms
+    byday={};effects={}
+    d={};last=-1;trades={};trace={};reasons={};miss={};tables=defaultdict(lambda:defaultdict(Counter))
+    import multiprocessing
+    global _panel_data
+    _panel_data=(panels,p)
+    keys=sorted(panels,key=lambda t:panels[t]['rows'][0][0])
+    for j,tag in enumerate(keys):
+        begin=panels[tag]['rows'][0][0]
+        assert last<=begin and (j>=7)==(begin>=p['validation_at']*U)
+        last=panels[tag]['rows'][-1][1]
+    with multiprocessing.get_context('fork').Pool(2) as pool:
+        for row in pool.imap(one_block,keys,chunksize=1):
+            for obj,part in zip((d,effects,byday,trades,trace,reasons),row):obj.update(part)
+    del _panel_data
     result={k:{b:metrics(q) for b,q in row.items()} for k,row in tables.items()}
     return dict(effects=effects,byday=byday,blocks=d,summary=summary(d,p),joint=c.joint(d,p['sets']),stages=result,trades=trades,trace=trace,reasons=reasons,miss=miss,matched_prefix=True,guarded=True)
 
