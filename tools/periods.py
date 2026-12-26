@@ -1,7 +1,7 @@
 """Offline account-level validation. Sealed aggregate and path diagnostics."""
 from collections import Counter,defaultdict
 from statistics import mean,median
-import os,multiprocessing,hashlib,stratify
+import os,multiprocessing,hashlib,stratify,retention
 import engine as e, recovery as rec, arrival as a, sizing as s, horizon as h
 U=e.U
 money=a.money
@@ -24,6 +24,8 @@ def run_variant(p,g,j):
 def prior(z):
     k=len(z.pref)%10
     prev=z.pref[-k:] if k else []
+    z.screen=z.v.get('screen') if len(z.pref)>=z.v.get('begin',10) else None
+    z.v['screen_name']=z.screen
     z.policy=stratify.active(z.v,prev,len(z.pref)<10)
     z.v['allocation']=z.policy
     z.cross=bool(z.v.get('carry') and z.pref and not k and z.pref[-1]['gain']<0)
@@ -128,6 +130,7 @@ def one(tag):
         seq=[fr for fr in frames if fr[0]>=en-p['start']*U and probe.propose([fr])]
         if not seq:skipped+=1;continue
         obs=h.annotations(frames,en,p)
+        obs[2]['past']=retention.history(frames)
         public={t:pr for t,b,v,arr,pr in src}
         lag=1+hashlib.sha256(str(st//U).encode('ascii')).digest()[0]%2
         lags=[None,1,2,1+((st//(300*U)+3)%2),1+((st//(300*U)+4)%2),lag,3-lag]
@@ -136,7 +139,7 @@ def one(tag):
             if z.lock:continue
             ll=lags[z.v['clock']]
             # Cache only current-slot transitions at identical timestamps and identical executed histories.
-            k=(z.key,ll,z.policy,z.cross,z.digest,z.cash,z.release)
+            k=(z.key,ll,z.policy,z.screen,z.cross,z.digest,z.cash,z.release)
             if k in cache:
                 reused+=1
                 z.cash,z.release,z.lock,tr=cache[k]
@@ -163,8 +166,8 @@ def one(tag):
                 x=table[l][ix];y=table[r][ix]
                 if p['groups'][r].get('subsequent'):
                     assert [x[t] for t in ['f','n','l1','l2']]==[y[t] for t in ['f','n','l1','l2']]
-                compare(ac[l,j,o],ac[r,j,o],x,y,cmp[k],True)
-    detail=stratify.examine(ac,table,p)
+                compare(ac[l,j,o],ac[r,j,o],x,y,cmp[k],False)
+    detail=retention.examine(ac,table,p)
     for key,q in out.items():
         q['mkts']=len(unique[key]);q['bad']=len(unique[key+'_bad'])
     return tag,table,logs,dict(out),dict(cmp),[skipped,reused,detail]
@@ -209,7 +212,7 @@ def execute(panels,p):
             d[t]=table;logs[t]=tx;audit[t]=info;daystage[t]=st
             for key,q in st.items():stage_sums[key].update(q)
             for key,q in cnt.items():comp[key].update(q)
-    analysis=stratify.aggregate({t:item.pop() for t,item in audit.items()},p)
+    analysis=retention.aggregate({t:item.pop() for t,item in audit.items()},p)
     del _data
     slots={**{t:[t] for t in tags},'all':tags,'recent':tags[7:],'exclude':[t for t in tags if t!='dec10'],**{'omit_'+t:[v for v in tags if v!=t] for t in tags}}
     strata={}

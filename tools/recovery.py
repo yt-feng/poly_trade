@@ -124,6 +124,12 @@ class Ledger(a.Ledger):
         if not k and self.v.get('carry') and self.pref and early(self.v,self.pref[-1:],side,t,self.release):
             self.declined=True;self.skipped=True
             return None
+        if self.v.get('screen_name'):
+            import retention
+            f=retention.flags(self.cash,side,score,spot,cap,self.r,self.hist['past'][t])
+            if not retention.allow(self.v['screen_name'],f):
+                self.declined=True;self.skipped=True
+                return None
         if self.v.get('mix') and losses==1:
             import mixture
             z=mixture.measures(b,frames[0][2],side,cap,self.r,self.p['edge'])
@@ -184,6 +190,11 @@ class Ledger(a.Ledger):
                 assert not bookstate.exclude(self.v['guard'],tr['bookstate'])
         frame=next(x for x in frames if x[0]==t)
         b=frame[1];spot=frame[2][1];spot=spot if tr['side']=='up' else 1-spot
+        if 'past' in self.hist:
+            import retention
+            m=frame[2][0] if tr['side']=='up' else 1-frame[2][0]
+            tr['check']=retention.flags(tr['after']-tr['gain'],tr['side'],m,spot,tr['cap'],self.r,self.hist['past'][t])
+            if self.v.get('screen_name'):assert retention.allow(self.v['screen_name'],tr['check'])
         vol=e.offer(b,tr['side'])[1]
         import mixture
         tr['mix']=mixture.measures(b,frame[2],tr['side'],tr['cap'],self.r,self.p['edge'])
