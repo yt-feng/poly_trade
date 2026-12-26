@@ -12,6 +12,13 @@ jobs:
   offline:
     if: github.repository == 'yt-feng/poly_trade' && github.actor == 'yt-feng' && github.run_attempt == 1
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        partition: [0, 1, 2, 3]
+    env:
+      PARTITION: ${{ matrix.partition }}
     timeout-minutes: 80
     steps:
       - uses: actions/checkout@v4
@@ -24,23 +31,23 @@ jobs:
         run: python -m pip install -q -r requirements-vault.txt duckdb==1.4.3 numpy==2.2.6 pyarrow==19.0.1
       - name: Confirm archive and check invariants
         env:
-          PLAN: ${{ secrets.REVIEW_PLAN_1226_18 }}
+          PLAN: ${{ secrets.REVIEW_PLAN_1226_19 }}
         run: python tools/archive_grid_review.py prepare
       - name: Reconcile historical clocks and seal
         env:
-          PLAN: ${{ secrets.REVIEW_PLAN_1226_18 }}
+          PLAN: ${{ secrets.REVIEW_PLAN_1226_19 }}
           RECIPIENT: ${{ vars.QUALITY_FIRST_RECIPIENT_ID }}
         run: python tools/archive_grid_review.py run
       - uses: actions/upload-artifact@v4
         with:
-          name: archive-envelope
+          name: archive-envelope-${{ matrix.partition }}
           path: sealed-delivery/
           retention-days: 3
           if-no-files-found: error
   record:
     needs: offline
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -53,15 +60,17 @@ jobs:
       - run: python -m pip install -q -r requirements-vault.txt
       - uses: actions/download-artifact@v4
         with:
-          name: archive-envelope
+          pattern: archive-envelope-*
           path: sealed-delivery/
       - name: Confirm encrypted journal delivery
         env:
           GH_TOKEN: ${{ github.token }}
           RECIPIENT: ${{ vars.QUALITY_FIRST_RECIPIENT_ID }}
         run: |
-          python tools/publish_targeted_journal_episode.py --source sealed-delivery \
-            --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
-            --recipient-id "$RECIPIENT" --cell-id archive-grid \
-            --receipt "$RUNNER_TEMP/receipt.json" > "$RUNNER_TEMP/status.txt" 2>&1
-
+          set -eu
+          for i in 0 1 2 3; do
+            python tools/publish_targeted_journal_episode.py --source "sealed-delivery/archive-envelope-$i" \
+              --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+              --recipient-id "$RECIPIENT" --cell-id "archive-grid-$i" \
+              --receipt "$RUNNER_TEMP/receipt-$i.json" > "$RUNNER_TEMP/status-$i.txt" 2>&1
+          done

@@ -1,186 +1,149 @@
-"""Chronological comparisons around an immutable offline event processor."""
+"""Chronological offline experiment runner. No trading interface."""
 from collections import Counter
-from datetime import date
-import math,json
+import math
 import engine as e
 from engine import U
 
-class Variant(e.Ledger):
-    def __init__(self,p,name,start):
-        super().__init__(p,'slow' if name in ('slow','retry_slow') else 'primary',start)
-        self.mode=name
+class Track(e.Ledger):
+    def __init__(self,p,v,start,stop=False):
+        super().__init__({**p,**v},'primary',start)
+        self.v=v
+        self.stop=stop
         self.events=Counter()
-        self.attempts=0
         self.tags=[]
+        self.closed=None
 
-    def one_market(self,row,fr,negative):
-        # Do not inspect the arrival of a later signal while evaluating an earlier one.
+    def market(self,row,frames):
         if self.lock:return 'unresolved'
-        if not fr:return 'no_frame'
-        if self.mode in ('primary','slow','tail'):
-            return super().step(row,fr)
-        if self.mode=='two_books':
-            bytime={q[0]:q for q in negative}
-            picked=self.propose(fr)
-            if not picked or picked[1]=='up':return super().step(row,fr)
-            t=picked[0]
-            if t not in bytime:return 'missing_direct'
-            next_frame=bytime[t]
-            if self.propose([next_frame]) is None:return 'direct_limit'
-            return super().step(row,[next_frame])
-        if self.mode=='bounded':
-            revised=[]
-            for t,b,f,a in fr:
-                z=f[0]
-                s='up' if z>=.5 else 'down'
-                limit=round(e.offer(b,s)[0]+self.p['slip'],6)
-                cp=dict(a)
-                if self.lag in cp:
-                    frame=cp[self.lag]
-                    raw=e.offer(frame,s)[0]
-                    if raw<=limit and raw+self.p['slip']>limit:
-                        w=list(frame)
-                        if s=='up':w[3]=limit-self.p['slip']
-                        else:w[2]=1-(limit-self.p['slip'])
-                        cp[self.lag]=tuple(w)
-                revised.append((t,b,f,cp))
-            return super().step(row,revised)
-        assert self.mode in ('retry','retry_slow','combo')
-        wait=-1
-        tries=0
-        last='no_signal'
-        for frame in fr:
-            t=frame[0]
-            if t<=wait:continue
-            if self.propose([frame]) is None:continue
-            last=super().step(row,[frame])
-            tries+=1
-            self.events['trigger_'+last]+=1
-            if last in ('price','depth'):
-                wait=frame[3][self.lag][0]
-            elif last in ('thin','budget','pending'):
-                wait=t
-            else:
-                if tries>1 and last in ('positive','negative','unknown'):
-                    self.events['recovered_entries']+=1
-                return last
-        return last
-
-    def tick(self,row,base,wide,negative):
-        before=len(self.pnl)
-        tag=self.one_market(row,wide if self.mode in ('tail','combo') else base,negative)
-        self.tags.append(tag)
-        if len(self.pnl)>before:
-            z=self.pref[-1]
-            if len(self.pref)>1:assert self.pref[-2]['release_us']<z['t']*U
-            assert z['t']*U<z['fill_us']<row[1]<=z['release_us']
-            assert z['q']*z['cap']+1e-7>=self.amt and z['q']>=self.p['min_qty']
-            assert self.cash>=-1e-7
-
-    def emit(self,codes,trades,detail):
-        p=self.p
-        z=self.report()
-        assert len(self.tags)>0
-        n=p['n']
-        first=self.pref[:n]
-        full=len(first)==n
-        support=0
-        for tr in self.pref:
-            if trades is not None:
-                a=tr['fill_us']
-                vol=sum(vol for t,x,px,vol in trades.get((tr['start'],tr['side']),[])
-                        if a<=x<=t<=a+p['witness']*U and px<=tr['cap']+e.eps)
-                tr['volume']=round(vol,4)
-                support+=int(vol+e.eps>=tr['q'])
-        for tag in self.tags:
-            if tag not in codes:codes[tag]=chr(65+len(codes))
-        z.update(trace=''.join(codes[tag] for tag in self.tags),windows=len(self.tags),
-                 market_counts=dict(Counter(self.tags)),events=self.events,
-                 first_cash=first[-1]['after'] if full else None,
-                 first_hours=first[-1]['hours'] if full else None,
-                 success=full and first[-1]['after']>p['cash'],
-                 first_wins=sum(x['gain']>0 for x in first),supported=support if trades is not None else None,
-                 start_us=self.at,first=first if detail else [])
-        return z
-
-class Gate(Variant):
-    def __init__(self,p,name,start):
-        super().__init__(p,name,start)
-    def one_market(self,row,fr,negative):
-        if self.mode=='guard':
-            # A separate exploratory comparison. An offer must also be
-            # covered by the spot model at the time of decision.
-            if not fr:return 'no_frame'
-            seen=[]
-            for q in fr:
-                signal=self.propose([q])
-                if signal:
-                    _,side,_,cap,_,_=signal
-                    w=q[2][1] if side=='up' else 1-q[2][1]
-                    if w+e.eps>=e.cost(cap,1,self.r):seen.append(q)
-            if not seen:return 'no_signal'
-            self.mode='retry'
-            try:return super().one_market(row,seen,negative)
-            finally:self.mode='guard'
-        if self.mode in ('primary','retry','bounded'):return super().one_market(row,fr,negative)
-        if self.lock:return 'unresolved'
-        if not fr:return 'no_frame'
-        wait=-1;last='no_signal'
-        for frame in fr:
+        if self.stop and len(self.pref)>=self.p['n']:return 'stopped'
+        if not frames:return 'no_frame'
+        p=self.p; v=self.v
+        wait=-1;tries=0;last='no_signal'
+        for frame in frames:
             t,b,f,arr=frame
             if t<=wait:continue
             picked=self.propose([frame])
             if not picked:continue
             _,s,_,cap,_,_=picked
-            score=f[1] if s=='up' else 1-f[1]
-            if score>=self.p['threshold'] and score-e.cost(cap,1,self.r)+e.eps>=self.p['edge']:
-                lag=self.lag
-                if lag in arr and e.offer(arr[lag],s)[0]<=cap+e.eps:
-                    z=list(arr[lag])
-                    if s=='up':z[3]=round(cap-self.p['slip'],6)
-                    else:z[2]=round(1-cap+self.p['slip'],6)
-                    frame=(t,b,f,{lag:tuple(z)})
-            last=super(Variant,self).step(row,[frame])
-            if self.mode=='spot_gate' or last not in ('price','depth','thin','budget','pending'):break
-            wait=arr[self.lag][0] if last in ('price','depth') else t
+            w=f[1] if s=='up' else 1-f[1]
+            unit=e.cost(cap,1,self.r)
+            if cap+e.eps<v.get('min_cap',0) or cap>v.get('max_cap',1)+e.eps:
+                if not tries:last='price_band'
+                continue
+            if ('confirm' in v and w<=v['confirm']) or (tries and 'recheck' in v and w<=v['recheck']) or (
+                    v.get('require_margin') and w-unit+e.eps<v.get('margin',p['edge'])):
+                self.events['blocked_later' if tries else 'blocked_initial']+=1
+                if not tries:last='confirmation'
+                continue
+            if 'ceiling' in v and t>self.release:
+                self.p['scale']=min(v['scale'],v['ceiling']/self.cash) if self.cash>0 else 0
+            alternative=False
+            if v.get('boundary') and w>=p['threshold'] and w-unit+e.eps>=p['edge']:
+                if self.lag in arr and e.offer(arr[self.lag],s)[0]<=cap+e.eps:
+                    # Sensitivity only. Charge the full cap on a qualifying arrival.
+                    z=list(arr[self.lag])
+                    alternative=e.offer(z,s)[0]+p['slip']>cap+e.eps
+                    if s=='up':z[3]=round(cap-p['slip'],6)
+                    else:z[2]=round(1-cap+p['slip'],6)
+                    frame=(t,b,f,{self.lag:tuple(z)})
+            last=super().step(row,[frame]);tries+=1
+            self.events[last]+=1
+            if last in ('positive','negative'):
+                tr=self.pref[-1]
+                assert tr['t']*U==t and t<tr['fill_us']<row[1]<=tr['release_us']
+                if len(self.pref)>1:assert self.pref[-2]['release_us']<t
+                assert self.cash>=-e.eps and tr['q']*cap+e.eps>=self.amt
+                assert tr['q']>=p['min_qty']
+                if not p['scale']:assert tr['q']==p['min_qty']
+                if 'ceiling' in v:assert tr['q']<=v['ceiling']
+                if tries>1 and 'recheck' in v:assert w>v['recheck']
+                tr.update(try_n=tries,spot=round(w,6),boundary=alternative)
+                if tries>1:self.events['recovered']+=1
+                return last
+            if not v.get('retry'):return last
+            if last in ('price','depth'):wait=arr[self.lag][0]
+            elif last in ('thin','budget','pending'):wait=t
+            else:return last
         return last
+
+    def totals(self,hours):
+        limit=self.at+hours*3600*U
+        done=[z for z in self.pref if z['release_us']<=limit]
+        open_=[z for z in self.pref if z['fill_us']<=limit<z['release_us']]
+        settled=done[-1]['after'] if done else self.p['cash']
+        debit=sum(z['debit'] for z in open_)
+        unresolved=bool(self.lock and self.lock['t']*U<=limit)
+        if unresolved:debit+=self.lock['cost']
+        assert len(open_)+unresolved<=1
+        return dict(n=len(done),balance=settled,free=round(settled-debit,6),pending=len(open_)+int(unresolved),
+                    wins=sum(z['gain']>0 for z in done),recovered=sum(z['try_n']>1 for z in done))
+
+    def summarize(self,prints,detail,hours):
+        n=self.p['n'];first=self.pref[:n];initial=self.p['cash']
+        for tr in self.pref:
+            a=tr['fill_us']
+            qty=sum(vol for r,x,px,vol in prints.get((tr['start'],tr['side']),[])
+                    if a<=x<=r<=a+self.p['witness']*U and px<=tr['cap']+e.eps)
+            tr['volume']=round(qty,4)
+            tr['supported']=qty+e.eps>=tr['q']
+        tenth=first[-1] if len(first)==n else None
+        s=dict(target=bool(tenth and tenth['release_us']<=self.at+48*3600*U and tenth['after']>initial),
+               first_hours=tenth['hours'] if tenth else None,first_cash=tenth['after'] if tenth else None,
+               first_wins=sum(z['gain']>0 for z in first),
+               first_supported=sum(z['supported'] for z in first),ex_best=self.report()['first_ex_best'] if tenth else None,
+               h48=self.totals(48),horizon=self.totals(hours),locked=bool(self.lock))
+        if detail:
+            s.update(start_us=self.at,h24=self.totals(24),trades=self.pref,counts=dict(Counter(self.tags)),
+                first48=dict(Counter(self.tags[:576])),events=dict(self.events),signals=dict(self.m),
+                initial=initial,unresolved=self.lock,after_last=round(self.cash,6))
+        return s
 
 def replay(root,source,p,stats):
     import milli
-    trades={}
-    shifts={'full':(0,864),'hours48':(0,576),'shift12':(144,720),'shift24':(288,864)}
-    ledgers={k:{s:{} for s in shifts} for k in ('anchor','rolling','native','anchor2','delayed')}
-    observations={k:Counter() for k in ledgers}
+    trades={};obs={};runs={}
     begin=milli.epoch(p['days'][0])*U
+    for name in ('anchor','rolling','delayed','anchor2','native'):
+        obs[name]=Counter()
+        runs[name]={}
+        for offset in ([0,12,24] if name=='anchor' else [0]):
+            start=begin+offset*3600*U
+            group=runs[name][offset]={}
+            for k,v in p['profiles'].items():
+                group[k]=(Track(p,v,start),Track(p,v,start,True))
     for i,item in enumerate(milli.days(root,source,p,trades,stats)):
         st,en,w,rec,book,spots,feeds=item
         assert st==begin+i*300*U and en==st+300*U
         for name,seq in feeds.items():
             row=(st,en,w,rec,book,spots,seq)
             frames=e.frames(row,p)
-            obs=observations[name]
-            obs['after48' if i>=576 else 'before48']+=int(bool(frames));obs['markets']+=1;obs['labels']+=int(w in ('up','down'));obs['book']+=int(bool(book));obs['spot']+=int(bool(spots))
-            obs['twap']+=int(bool(seq));obs['valid']+=int(bool(frames));obs['frames']+=len(frames)
-            for tag,(lo,hi) in shifts.items():
-                if not lo<=i<hi:continue
-                g=ledgers[name][tag]
-                methods=['primary','retry']+(['bounded','spot_gate','spot_retry','guard'] if name=='anchor' else [])
-                if not g:
-                    for k in methods:g[k]=Gate(p,k,st)
-                for m in g.values():m.tick(row,frames,frames,[])
-    codes={}
+            o=obs[name];o['markets']+=1;o['before48' if i<576 else 'after48']+=int(bool(frames))
+            o['labels']+=int(w in ('up','down'));o['book']+=int(bool(book));o['valid']+=int(bool(frames));o['frames']+=len(frames)
+            for offset,group in runs[name].items():
+                if i<offset*12 or (offset and i>=(offset+48)*12):continue
+                for pair in group.values():
+                    for m in pair:m.tags.append(m.market(row,frames))
     assert i==863
-    def summarize(m):
-        z=m.emit(codes,trades,True)
-        z.update(released=sum(t['hours']<=len(m.tags)/12+1e-8 for t in m.pref),
-          by24=sum(t['hours']<=24+1e-8 for t in m.pref),by48=sum(t['hours']<=48+1e-8 for t in m.pref),
-          on_target=bool(z['success'] and z['first_hours']<=48),
-          first_supported=sum(t.get('volume',0)+e.eps>=t['q'] for t in m.pref[:10]),
-          last=m.pref[-1] if m.pref else None)
-        return z
-    blocks={k:{s:{x:summarize(m) for x,m in g.items()} for s,g in shifts0.items()} for k,shifts0 in ledgers.items()}
-    return dict(blocks=blocks,codes=codes,observations=observations,quality=stats)
-
+    codes={};out={}
+    for name,shifts in runs.items():
+        for offset,g in shifts.items():
+            key=name if not offset else 'shift'+str(offset)
+            results=out[key]={}
+            for k,(m,halt) in g.items():
+                assert halt.pref==m.pref[:p['n']]
+                assert len(halt.tags)==len(m.tags)==(576 if offset else 864)
+                detailed=key=='anchor'
+                z=m.summarize(trades,detailed,48 if offset else 72)
+                z['stop48']=halt.totals(48)
+                z['stop_end']=halt.totals(48 if offset else 72)
+                assert z['target']==(z['stop48']['n']==p['n'] and z['stop48']['free']>p['cash'])
+                if detailed:
+                    assert z['stop_end']['n']<=p['n']
+                    for tag in m.tags:codes.setdefault(tag,chr(65+len(codes)))
+                    z['trace']=''.join(codes[tag] for tag in m.tags)
+                else:
+                    z={x:z[x] for x in ('first_cash','first_hours','first_supported','target','stop48')}
+                results[k]=z
+    return dict(blocks=out,codes=codes,observations=obs,quality=stats,matched_prefix=True)
 def run(root,config,source):
     import hashlib,traceback
     from pathlib import Path

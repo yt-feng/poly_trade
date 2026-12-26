@@ -20,7 +20,10 @@ def process(path):
     assert cfg['repository']==os.environ['GITHUB_REPOSITORY'] and cfg['commit']==os.environ['GITHUB_SHA']
     import engine,checks as study
     checks=engine.sanity(cfg['parameters']['base'])
-    result=study.run(path,cfg['parameters'],cfg['source'])
+    params=cfg['parameters']
+    tag=params['base']['order'][int(os.environ['PARTITION'])]
+    params['base']['windows']={tag:params['base']['windows'][tag]}
+    result=study.run(path,params,cfg['source'])
     doc=dict(checks=checks,version=1,source=cfg["source"],run=os.environ['GITHUB_RUN_ID'],commit=cfg['commit'],
              config=hashlib.sha256(raw).hexdigest(),result=result,live_orders_enabled=False,
              actual_fills=0,verified_canary_fills=0)
