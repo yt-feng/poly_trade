@@ -14,57 +14,35 @@ class Variant(e.Ledger):
         self.tags=[]
 
     def one_market(self,row,fr,negative):
-        # Do not inspect the arrival of a later signal while evaluating an earlier one.
         if self.lock:return 'unresolved'
         if not fr:return 'no_frame'
-        if self.mode in ('primary','slow','tail'):
+        if self.mode in ('lag2','lag3','end_second'):
             return super().step(row,fr)
-        if self.mode=='two_books':
-            bytime={q[0]:q for q in negative}
-            picked=self.propose(fr)
-            if not picked or picked[1]=='up':return super().step(row,fr)
-            t=picked[0]
-            if t not in bytime:return 'missing_direct'
-            next_frame=bytime[t]
-            if self.propose([next_frame]) is None:return 'direct_limit'
-            return super().step(row,[next_frame])
-        if self.mode=='bounded':
-            revised=[]
-            for t,b,f,a in fr:
-                z=f[0]
-                s='up' if z>=.5 else 'down'
-                limit=round(e.offer(b,s)[0]+self.p['slip'],6)
-                cp=dict(a)
-                if self.lag in cp:
-                    frame=cp[self.lag]
-                    raw=e.offer(frame,s)[0]
-                    if raw<=limit and raw+self.p['slip']>limit:
-                        w=list(frame)
-                        if s=='up':w[3]=limit-self.p['slip']
-                        else:w[2]=1-(limit-self.p['slip'])
-                        cp[self.lag]=tuple(w)
-                revised.append((t,b,f,cp))
-            return super().step(row,revised)
-        assert self.mode in ('retry','retry_slow','combo')
-        wait=-1
-        tries=0
-        last='no_signal'
-        for frame in fr:
-            t=frame[0]
-            if t<=wait:continue
-            if self.propose([frame]) is None:continue
-            last=super().step(row,[frame])
-            tries+=1
-            self.events['trigger_'+last]+=1
-            if last in ('price','depth'):
-                wait=frame[3][self.lag][0]
-            elif last in ('thin','budget','pending'):
-                wait=t
-            else:
-                if tries>1 and last in ('positive','negative','unknown'):
-                    self.events['recovered_entries']+=1
-                return last
-        return last
+        picked=self.propose(fr)
+        if not picked:return 'no_signal'
+        t,side,score,cap,vol,arrivals=picked
+        if self.mode=='second':
+            tag=super().step(row,fr)
+            if tag not in ('price','depth'):return tag
+            self.events['explicit_reject']+=1
+            second=(arrivals[self.lag][0]//U+1)*U
+            frames=[f for f in negative if f[0]==second]
+            following=self.propose(frames)
+            if not following or following[1]!=side or following[3]>cap+e.eps:return tag
+            self.events['second_signal']+=1
+            tag=super().step(row,frames)
+            self.events['second_'+tag]+=1
+            return tag
+        assert self.mode in ('strict_max','bounded_max')
+        frame=next(f for f in fr if f[0]==t)
+        if self.lag not in arrivals:return super().step(row,[frame])
+        w=list(arrivals[self.lag])
+        raw=e.offer(w,side)[0]
+        if raw+(self.p['slip'] if self.mode=='strict_max' else 0)>cap+e.eps:
+            return super().step(row,[frame])
+        if side=='up':w[3]=cap-self.p['slip']
+        else:w[2]=round(1-cap+self.p['slip'],6)
+        return super().step(row,[(t,frame[1],frame[2],{self.lag:tuple(w)})])
 
     def tick(self,row,base,wide,negative):
         before=len(self.pnl)
@@ -107,8 +85,8 @@ class Variant(e.Ledger):
         return z
 
 def walk(data,p,trades,dual=False):
-    profiles=['primary','retry','tail','combo','bounded','slow','retry_slow']
-    if dual:profiles+=['two_books']
+    profiles=['second','lag2','lag3','bounded_max','strict_max','end_second']
+    params={k:{**p,'lag':{'lag2':2,'lag3':3}.get(k,1)} for k in profiles}
     timelines={}
     per=p['perday']
     total=len(p['days'])*per
@@ -123,6 +101,7 @@ def walk(data,p,trades,dual=False):
     sets={key:{} for key in timelines}
     audit=Counter()
     start=(date.fromisoformat(p['days'][0])-date(1970,1,1)).days*86400*U
+    info=oracle_stats(p) if dual else None
     for i,item in enumerate(data):
         row=item[:7]
         st,en,label,rec,book,spots,twaps=row
@@ -133,50 +112,77 @@ def walk(data,p,trades,dual=False):
         audit['book']+=int(bool(book))
         audit['feeds']+=int(bool(spots and twaps))
         assert all(all(a[0]<=b[0] for a,b in zip(seq,seq[1:])) for seq in (book,spots,twaps))
-        wide=e.frames(row,{**p,'last':p['tail_end']})
-        base=[x for x in wide if x[0]<=en-p['last']*U]
-        assert base==e.frames(row,p)
-        neg=[]
-        if dual:
-            negbook=[(r,x,round(1-a,6),round(1-b,6),aq,bq) if 0<b<a<1 else (r,x,0.,0.,0.,0.)
-                     for r,x,b,a,bq,aq in item[7]]
-            neg=e.frames((st,en,label,rec,negbook,spots,twaps),p)
+        base=e.frames(row,p)
+        bymethod={'second':base,'bounded_max':base,'strict_max':base}
+        for k in ('lag2','lag3'):bymethod[k]=e.frames(row,params[k])
+        dense=e.frames(row,{**p,'step':1}) if base else []
+        def snap(rows):return sorted((max(r,x+U),x,v) for r,x,v in rows)
+        bymethod['end_second']=e.frames((st,en,label,rec,book,snap(spots),snap(twaps)),p)
+        if dual and base:
+            seq=e.obs(twaps,base[0][0],st,p)
+            price=e.asof(seq,sorted(seq),st,p['max_age'])
+            official=info[0].get(st)
+            if official and price:
+                audit['open_compared']+=1
+                audit['open_close_cent']+=int(abs(float(official)-float(price))<=0.010001)
+                audit['open_exact_second']+=int(st in seq)
         audit['decision_frames']+=len(base)
         audit['usable_markets']+=int(bool(base))
         for name,(lo,hi) in timelines.items():
             if lo<=i<hi:
                 current=sets[name]
                 if not current:
-                    for method in profiles:current[method]=Variant(p,method,st)
-                for acct in current.values():acct.tick(row,base,wide,neg)
+                    for method in profiles:current[method]=Variant(params[method],method,st)
+                for k,acct in current.items():acct.tick(row,bymethod[k],None,dense)
     assert audit['markets']==total
     codes={}
     out={}
     for name,g in sets.items():
-        out[name]={k:t.emit(codes,trades,name in ('start0','start24','start48','start72','start96','start120','start144','day8') and
-                       (k in ('primary','retry','combo','two_books','tail','bounded') or len(t.pnl)>=p['n'])) for k,t in g.items()}
-    return dict(audit=audit,codes=codes,blocks=out)
+        out[name]={k:t.emit(codes,trades,True) for k,t in g.items()}
+    return dict(audit=audit,codes=codes,blocks=out,feed=info[1] if info else {})
+
+def oracle_stats(p):
+    import duckdb
+    from pathlib import Path
+    targets={}
+    stats={}
+    db=duckdb.connect(':memory:',config={'threads':1,'memory_limit':'512MB'})
+    for day in p['days']:
+        path=Path(p['root'])/'data'
+        for st,px in db.execute("select open_ts_ms*1000, price_to_beat from read_parquet(?)",[str(path/'markets'/(day+'.parquet'))]).fetchall():
+            targets[st]=px
+        sql="""select count(*) as all_rows,
+            countif(recv_ts_ns is null or recv_ts_ns<=0) as no_receive,
+            countif(is_carried_forward) as carried,
+            countif(spot_or_oracle_price is null or spot_or_oracle_price<=0) as no_spot,
+            countif(twap_60s is null or twap_60s<=0) as no_twap,
+            countif(recv_ts_ns>0 and recv_ts_ns<ts_s*1000000000) as early,
+            countif(recv_ts_ns>=(ts_s+3)*1000000000) as over_3s,
+            countif(recv_ts_ns>0 and not coalesce(is_carried_forward,false) and spot_or_oracle_price>0 and twap_60s>0) as kept,
+            count(distinct recv_ts_ns//1000000000) filter(where recv_ts_ns>0) as seconds_recv
+            from read_parquet(?)"""
+        curr=db.execute(sql,[str(path/'oracle_prices'/(day+'.parquet'))])
+        stats[day]={k[0]:v for k,v in zip(curr.description,curr.fetchone())}
+    db.close()
+    return targets,stats
 
 def run(root,config):
-    import hashlib
+    import hashlib,traceback
     from pathlib import Path
     assert hashlib.sha256(Path(e.__file__).read_bytes()).hexdigest()==config['sha']
     result={}
     for name in config['keys']:
-        p={**config['base'],'days':config['base']['days_by_key'][name]}
         folder=root/name
-        if name=='dec21':
-            import milli
-            for tag,fn in [('events',milli.days),('bars',milli.bars)]:
-                out=walk(fn(folder,p),p,None,True)
-                result[tag]=out
-        else:
-            if name in ('oct01','earlier'):import extract as lib
-            else:import adapter as lib
-            try:
-                result[name]=walk(lib.days(folder,p),p,lib.trade_index(folder,p) if hasattr(lib,'trade_index') else None)
-            except Exception as exc:
-                import traceback
-                result[name]=dict(error=type(exc).__name__,locations=[(Path(t.filename).name,t.lineno) for t in traceback.extract_tb(exc.__traceback__)])
-            result[name]['source_details']=dict(getattr(lib,'AUDIT',{}))
+        p={**config['base'],'days':config['base']['days_by_key'][name],'root':str(folder)}
+        try:
+            if name=='dec21':
+                import milli
+                result['events']=walk(milli.days(folder,p),p,milli.index_prints(folder),True)
+            else:
+                import adapter
+                result[name]=walk(adapter.days(folder,p),p,adapter.trade_index(folder,p))
+        except Exception as exc:
+            z=dict(error=type(exc).__name__,locations=[(Path(t.filename).name,t.lineno) for t in traceback.extract_tb(exc.__traceback__)])
+            if type(exc).__module__ in ('_duckdb','duckdb'):z.update(sql=str(exc).splitlines()[0][:200])
+            result[name]=z
     return result
