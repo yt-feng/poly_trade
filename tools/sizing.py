@@ -29,6 +29,7 @@ def liquid(v,r,prior,raw,top):
     mode=v.get('room')
     if not mode or not prior:return top
     losses=sum(t['gain']<0 for t in prior)
+    if v.get('single_only') and losses!=1:return top
     if not losses or (mode=='once' and losses!=1) or (mode=='twice' and losses<2):return top
     assert mode in ('once','twice','any','touch') and v['fraction']==.6
     available=units(prior[-1]['after'])*3//5
@@ -54,6 +55,8 @@ def verify_room():
     assert liquid({**v,'room':'twice'},.05,[neg],.84,.84)==.84
     assert liquid({**v,'room':'once'},.05,[neg,neg],.84,.84)==.84
     assert liquid({**v,'room':'twice'},.05,[neg,neg],.84,.84)==.83
+    assert liquid({**v,'room':'touch','single_only':True},.05,[neg,neg],.84,.84)==.84
+    assert liquid({**v,'room':'touch','single_only':True},.05,[neg],.84,.84)==.83
     assert liquid(v,.05,[{**neg,'after':1.5}],.93,.89)==.89
     return True
 

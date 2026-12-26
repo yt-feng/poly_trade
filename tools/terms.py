@@ -60,7 +60,7 @@ def evaluate(a,accounts,d,p):
             x,y=d[ref][str(o)],d[key][str(o)]
             row.update(a.link(base,acc,[x,y]))
             left,right=(a.settled(q,48)[:10] for q in (base,acc))
-            if v.get('room') or v.get('guard') or v.get('quote_rule') in ('book','spot','weak','cautious','post','both'):
+            if v.get('unlock') or v.get('room') or v.get('guard') or v.get('quote_rule') in ('book','spot','weak','cautious','post','both'):
                 n=x['l1'] or len(left)
                 assert len(right)>=n
                 assert [a.trade(t) for t in left[:n]]==[a.trade(t) for t in right[:n]]
@@ -180,7 +180,7 @@ def finish(g,p):
     for name in p['room_profiles']:
         total=Counter()
         for z in g['cause'].values():total.update(z[name])
-        prefix='clipguard' if name=='liquidguard' else 'clip'
+        prefix='clipguard' if name=='comboguard' else 'clip'
         q=g['conditions'][prefix+'-'+name]['total']
         assert total['n']==q['n']==900 and total['direct_ok']+total['indirect_ok']==q['new_pass']-q['old_pass']
         assert total['ten_now']-total['ten_no']==q['new_ten']-q['old_ten']

@@ -129,7 +129,7 @@ class Track(e.Ledger):
                 if tries>1:self.events['recovered']+=1
                 return last
             if not v.get('retry'):return last
-            if last in ('price','depth'):wait=arr[self.lag][0]
+            if last in ('price','depth'):wait=arr[self.lag][0]+U*v.get('ack_time',0)
             elif last in ('thin','budget','pending'):wait=t
             else:return last
         return last

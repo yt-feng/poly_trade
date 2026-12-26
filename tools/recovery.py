@@ -27,6 +27,47 @@ def metrics(q):
     return dict(n=n,wins=q['wins'],score=a.money(q['score']/n),actual=a.money(q['wins']/n),gap=a.money((q['score']-q['wins'])/n),brier=a.money(q['square']/n),net=a.money(q['net']))
 def levels(vol,cap,spread,score,spot):
     return ['all','thin' if vol<100 else 'deep','expensive' if cap>=.9 else 'cheap','tight' if spread<=.01+e.eps else 'wide','top' if score>=.99 else 'ordinary','spot_ok' if spot>=.95 else 'spot_low']
+def early(v,prev,side,t,release):
+    if not prev or prev[-1]['gain']>=0 or t>=release+900*U:return False
+    mode=v.get('unlock')
+    if not mode or sum(q['gain']<0 for q in prev)!=1:return True
+    assert release==prev[-1]['release_us']<t
+    assert mode in ('turn','follow','both')
+    same=prev[-1]['side']==side
+    return not (mode=='both' or (mode=='follow')==same)
+
+def verify_unlock():
+    t=1000*U
+    z={'gain':-4,'side':'up','release_us':t}
+    for key,b1,b2 in [(None,True,True),('turn',True,False),('follow',False,True),('both',False,False)]:
+        v={'unlock':key}
+        assert early(v,[z],'up',t+U,t)==b1 and early(v,[z],'down',t+U,t)==b2
+        assert early(v,[z,z],'up',t+U,t) and early(v,[z,z],'down',t+U,t)
+        assert not early(v,[z],'up',t+900*U,t)
+        assert not early(v,[{**z,'gain':.2}],'up',t+U,t)
+    return True
+
+def debug_next(self,tr):
+    prev=(len(self.pref)-1)%10
+    info=[None,None,0]
+    if not prev or self.v.get('rule')!='cool':return info
+    group=self.pref[-prev-1:-1]
+    if sum(x['gain']<0 for x in group)!=1:return info
+    t=tr['t']*U
+    last=group[-1]
+    assert t>last['release_us']
+    if last['gain']<0 and t<last['release_us']+900*U:
+        assert not early(self.v,group,tr['side'],t,last['release_us'])
+        info[2]=1 if last['side']==tr['side'] else -1
+    for j,lag in enumerate([1,5]):
+        ts=((tr['fill_us']+U-1)//U+lag)*U
+        b=self.hist['pressure'].get(ts)
+        if b is not None:
+            m=b[0] if self.prev[ts][0]==tr['side'] else 1-b[0]
+            info[j]=round(m-tr['debit']/tr['q'],7)
+    return info
+
+
 class Ledger(a.Ledger):
     def __init__(self,p,v,start):
         super().__init__(p,v,start)
@@ -46,7 +87,7 @@ class Ledger(a.Ledger):
         spent=sum(a.units(q['debit']) for q in prev)
         b=frames[0][1];spot=frames[0][2][1];spot=spot if side=='up' else 1-spot
         if not allow(rule,self.cash,e.cost(cap,5,self.r),k,spent,losses,b[3]-b[2],vol,spot,cap,self.r) or (
-           rule=='cool' and prev and prev[-1]['gain']<0 and t<self.release+900*U or rule=='pause' and pause(self.v['kind'],self.v['duration'],prev,t,self.release)):
+           rule=='cool' and early(self.v,prev,side,t,self.release) or rule=='pause' and pause(self.v['kind'],self.v['duration'],prev,t,self.release)):
             self.declined=True;self.skipped=True
             return None
         mode=self.v.get('guard')
@@ -92,6 +133,7 @@ class Ledger(a.Ledger):
         tr['signals']=self.hist['states'][t]
         tr['drops']=len(self.denied)
         tr['bookstate']=self.hist['pressure'][t]
+        tr['post']=debug_next(self,tr)
         if self.v.get('guard'):
             import signals
             k=(len(self.pref)-1)%10
@@ -152,8 +194,9 @@ def summary(d,p):
 
 def audit_room(a,accounts,d,p):
     stats={}
+    cuts=[]
     for name in p['room_profiles']:
-        total=Counter()
+        total=Counter();unique=defaultdict(set)
         for k in p['sets'][name+'18']:
             ref=p['runs'][k]['reference']
             for off in p['offsets']:
@@ -167,6 +210,37 @@ def audit_room(a,accounts,d,p):
                 while j<min(len(l),len(r)) and a.trade(l[j])==a.trade(r[j]):j+=1
                 diff=len(l)!=len(r) or j<len(r)
                 if diff:assert j and any(t['gain']<0 for t in l[:j])
+                seen=0
+                for t in r:
+                    if seen==1:
+                        mark=t['post']
+                        for lab in ['post']+(['fast'] if mark[2] else [])+(['cash'] if t.get('cash_cut') else []):
+                            if lab=='fast':
+                                m=p['runs'][k].get('unlock')
+                                assert m and (m=='both' or (m=='follow')==(mark[2]==1))
+                                total['same_side']+=int(mark[2]==1)
+                            unique[lab].add(t['start'])
+                            total[lab+'_n']+=1
+                            total[lab+'_win']+=int(t['gain']>0)
+                            total[lab+'_gain']+=t['gain']
+                            for idx in (0,1):
+                                if mark[idx]!=None:
+                                    key=lab+str(idx)
+                                    total[key+'_n']+=1
+                                    total[key+'_mark']+=mark[idx]
+                                    total[key+'_neg']+=int(mark[idx]<0)
+                    seen+=t['gain']<0
+                fast=any(t['post'][2] for t in r)
+                if fast:
+                    total['fast_pass']+=int(y['ok'])
+                    total['fast_orig']+=int(x['ok'])
+                    total['fast_before_second']+=int(x['l2']>0)
+                    total['fast_second']+=int(y['l2']>0)
+                if name=='first' and r and not y['l1']:assert not z
+                if diff and name in ('turn','follow','both') and not fast:total['changed_without_early']+=1
+                if x['ok']!=y['ok']:
+                    cuts.append([k,off,int(y['ok']),j,len(l),len(r),x['free'],y['free'],int(fast),int(bool(z))])
+
                 for t in z:
                     assert t['q']==5 and t['cash_cut']>t['cap'] and t['price']<=t['cap']+e.eps
                 total['n']+=1
@@ -194,7 +268,9 @@ def audit_room(a,accounts,d,p):
                 total['old_stalled']+=int(x['why'] in ('percent','cash'))
                 total['cash_low']+=int(y['free']<5)
                 total['old_low']+=int(x['free']<5)
+        for name0,values in unique.items():total[name0+'_markets']=len(values)
         stats[name]=a.clean(total)
+    stats['swaps']=cuts
     return stats
 
 def one_block(tag):
@@ -221,7 +297,7 @@ def one_block(tag):
         trades[tag]={};trace[tag]={};reasons[tag]={};miss[tag]={}
         for k in p['record']:
             z=accounts[k,0]
-            trades[tag][k]=[a.trade(t)+t['pre']+[t['orig'],int(t['retry_true']),t['failed_cap'],t.get('evidence_price',t['price'])]+t['accounting']+[t['q'],t['drops'],list(map(int,t['signals'])),t.get('cash_cut')] for t in z.pref[:10]]
+            trades[tag][k]=[a.trade(t)+t['pre']+[t['orig'],int(t['retry_true']),t['failed_cap'],t.get('evidence_price',t['price'])]+t['accounting']+[t['q'],t['drops'],list(map(int,t['signals'])),t.get('cash_cut'),*t['post']] for t in z.pref[:10]]
             trace[tag][k]=[p['codes'].index(mark) for mark in z.tags]
             reasons[tag][k]=dict(Counter(z.tags[:576]))
             miss[tag][k]=z.blocked[:4]
@@ -250,7 +326,7 @@ def evaluate(panels,p):
     return dict(cause=cause,effects=effects,byday=byday,blocks=d,summary=summary(d,p),joint=c.joint(d,p['sets']),stages=result,trades=trades,trace=trace,reasons=reasons,miss=miss,matched_prefix=True,guarded=True)
 
 def verify(p):
-    assert a.verify(p)
+    assert verify_unlock() and a.verify(p)
     assert allow('same',10,3.75,0,0,0,.01,50,.95,.72,.05)
     assert not allow('same',10,3.76,0,0,0,.01,50,.95,.72,.05)
     assert allow('same',10,4,9,0,0,.01,50,.95,.72,.05)

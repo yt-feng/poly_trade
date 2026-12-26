@@ -45,6 +45,17 @@ def run(stage):
         assert tag==d['tag']
         panels[tag]=d
     result=c.evaluate(panels,p)
+    keep=p['sensitivity_profiles']
+    profiles={k:{**v,'ack_time':1} for k,v in p['runs'].items() if k in keep}
+    s={**p,'runs':profiles,'record':[],'room_profiles':p['sensitivity_rules'],
+       'sets':{k:arr for k,arr in p['sets'].items() if all(a in profiles for a in arr)},
+       'contrast_keys':p['sensitivity_pairs']}
+    stress=c.evaluate(panels,s)
+    result['response']={'joint':{k:v for k,v in stress['joint'].items() if k.endswith('18')},
+      'pairs':{k:v['total'] for k,v in stress['paired'].items()},
+      'totals':{k:{a:v[a] for a in ('total','recent','without')} for k,v in stress['conditions'].items()},
+      'audit':stress['audit']}
+    del stress
     fields=sorted({k for tag in result['blocks'].values() for profile in tag.values() for row in profile.values() for k in row})
     for tag in result['blocks'].values():
         for profile in tag.values():
@@ -54,7 +65,7 @@ def run(stage):
                 assert {k:n for k,n in zip(fields,profile[key]) if n!=''}==row
     result['columns']=fields
     doc=dict(checks=pre,version=1,source=cfg['source'],run=os.environ['GITHUB_RUN_ID'],commit=cfg['commit'],config=digest,
-      result={'liquid':result},live_orders_enabled=False,actual_fills=0,verified_canary_fills=0)
+      result={'quote':result},live_orders_enabled=False,actual_fills=0,verified_canary_fills=0)
     out=Path('sealed-delivery')
     out.mkdir(mode=0o700)
     vault.write_new(out/'part-0000.vault',vault.seal(vault.canonical(doc),recipient,rid))
