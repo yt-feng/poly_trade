@@ -77,7 +77,22 @@ class Track(e.Ledger):
                     if s=='up':z[3]=round(cap-p['slip'],6)
                     else:z[2]=round(1-cap+p['slip'],6)
                     frame=(t,b,f,{self.lag:tuple(z)})
+            base_price=None
+            if 'charge_pad' in v and self.lag in arr:
+                assert not v.get('paycap') and not v.get('boundary') and not v.get('cross')
+                z=list(arr[self.lag])
+                base_price=round(e.offer(z,s)[0]+p['slip'],6)
+                if base_price<=cap+e.eps:
+                    adjusted=round(min(cap,base_price+v['charge_pad']),6)
+                    if s=='up':z[3]=round(adjusted-p['slip'],6)
+                    else:z[2]=round(1-adjusted+p['slip'],6)
+                    frame=(t,b,f,{self.lag:tuple(z)})
             last=super().step(row,[frame]);tries+=1
+            if last in ('positive','negative') and 'charge_pad' in v:
+                tr=self.pref[-1]
+                assert base_price is not None and base_price<=tr['price']+e.eps
+                assert abs(tr['price']-min(cap,base_price+v['charge_pad']))<e.eps
+                tr['evidence_price']=base_price
             if hasattr(self,'assess'):self.assess(row,frame,picked,last)
             if last=='budget':
                 self.events['notional_min' if cap*p['min_qty']+e.eps<self.amt else 'cash_cap']+=1

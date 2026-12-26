@@ -55,6 +55,22 @@ def evaluate(panels,p):
 def verify(p):
     q={**p,'runs':{**p['runs'],**p['verification_only']}}
     assert r.verify(q)
+    tr={'price':.84,'cap':.84,'t':1,'q':5,'evidence_price':.81}
+    public={a.U:{'1':[[.82,5]]}}
+    assert not a.proof(tr,public,1,'paid') and a.proof(tr,public,1,'cap')
+    assert a.proof(tr,{a.U:{'1':[[.81,5]]}},1,'paid')
+    st=10**15;end=st+300*a.U;t=end-120*a.U
+    arr=[t+a.U,t+a.U,.79,.80,100.,100.]
+    fr=(t,[t,t,.84,.85,100.,100.],(.995,.90),{1:arr})
+    for key,price in [('prefix1',.81),('cent1',.82),('limit1',.86)]:
+        for px in [.81,.82]:
+            account=r.Ledger(p,p['runs'][key],st)
+            account.stats_on=True
+            account.replay((st,end,'up',end+900*a.U),[fr],a.h.annotations([fr],end,p),{t:{'1':[[px,5]]}})
+            assert bool(account.pref)==(px==.81)
+            if account.pref:assert abs(account.pref[-1]['price']-price)<1e-6
+            else:assert account.tags[-1]=='unconfirmed' and account.cash==10
+            assert arr[3]==.80
     t=10**15;neg={'gain':-4};pos={'gain':.5}
     assert not pause('loss',900,[pos],t+1,t)
     assert pause('loss',900,[neg],t+1,t)
