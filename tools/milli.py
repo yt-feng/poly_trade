@@ -206,6 +206,11 @@ def prices(db,files,market,stats,carry):
         rec=max(x*U,int(r)*1000)
         if x not in raw or raw[x][0]>rec:raw[x]=(rec,float(val))
     stats['seconds_spot']=len(raw)
+    begin=min(market)
+    sec=sorted(t for t in raw if begin<=t<begin+86400)
+    stats['utc_secs']=len(sec)
+    stats['max_gap']=max(b-a-1 for a,b in zip([begin-1]+sec,sec+[begin+86400]))
+    stats['whole_intervals']=sum(all(t in raw for t in range(st,st+300)) for st in market)
     native=dict(carry[1])
     q="""select epoch_us(ts),price,twap_60s,event_lag_ms from read_parquet(?) where twap_60s>0 order by ts"""
     for x,v,m,lag in db.execute(q,[files['chainlink_ref']]).fetchall():
