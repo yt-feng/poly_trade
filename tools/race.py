@@ -222,7 +222,7 @@ def _project(rows, st):
         return []
     ordered = [r[0] for r in rows]
     pick = set()
-    for sec in range(245, 286):
+    for sec in range(245, 296):
         t = (st+sec)*U
         i = bisect_right(ordered, t)-1
         if i >= 0:

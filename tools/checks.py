@@ -1,39 +1,204 @@
-"""Sealed timestamp coverage only. No outcomes, forecasts, or simulated trades."""
-import datetime,hashlib,subprocess,os,duckdb
+"""Chronological offline experiment runner. No trading interface."""
+from collections import Counter
+import math
+import engine as e
+from engine import U
+
+class Track(e.Ledger):
+    def __init__(self,p,v,start,stop=False):
+        super().__init__({**p,**v},'primary',start)
+        self.v=v
+        if v.get("late"):self.lag=p["slow"]
+        self.stop=stop
+        self.events=Counter()
+        self.tags=[]
+        self.closed=None
+
+    def market(self,row,frames):
+        if self.v.get('regime'):self.r=self.p['old'] if row[0]<self.p['regime_at']*U else self.p['fee']
+        if self.lock:return 'unresolved'
+        if self.stop and len(self.pref)>=self.p['n']:return 'stopped'
+        if not frames:return 'no_frame'
+        if self.v['cadence']!='fast' and not any((row[1]-f[0])%(self.p['step']*U)==0 for f in frames):return 'no_frame' 
+        p=self.p; v=self.v
+        wait=-1;tries=0;last='no_signal'
+        for frame in frames:
+            t,b,f,arr=frame
+            if t<=wait:continue
+            grid=(row[1]-t)%(p['step']*U)==0
+            if v['cadence']=='normal' and not grid:continue
+            if v['cadence']=='again' and not tries and not grid:continue
+            if v.get('cooldown') and self.pref and t>self.release and self.pref[-1]['gain']<0 and t<self.release+v['cooldown']*U:
+                last='cooldown'
+                continue
+            picked=self.propose([frame])
+            if not picked:continue
+            _,s,score,cap,_,_=picked
+            if v.get('growth') and t>self.release:
+                q=p['min_qty']
+                debit=e.cost(cap,q,self.r)
+                close=(b[2]+b[3])*.5
+                book_p=close if s=='up' else 1-close
+                prob=score*(1-v.get('shrink',0))+book_p*v.get('shrink',0)
+                if debit<self.cash and prob*math.log1p((q-debit)/self.cash)+(1-prob)*math.log1p(-debit/self.cash)<=0:
+                    if not tries:last='growth'
+                    continue
+            w=f[1] if s=='up' else 1-f[1]
+            unit=e.cost(cap,1,self.r)
+            if cap+e.eps<v.get('min_cap',0) or cap>v.get('max_cap',1)+e.eps:
+                if not tries:last='price_band'
+                continue
+            if ('confirm' in v and w<=v['confirm']) or (tries and 'recheck' in v and w<=v['recheck']) or (
+                    v.get('require_margin') and w-unit+e.eps<v.get('margin',p['edge'])):
+                self.events['blocked_later' if tries else 'blocked_initial']+=1
+                if not tries:last='confirmation'
+                continue
+            if 'ceiling' in v and t>self.release:
+                self.p['scale']=min(v['scale'],v['ceiling']/self.cash) if self.cash>0 else 0
+            alternative=False
+            if v.get('boundary') and w>=p['threshold'] and w-unit+e.eps>=p['edge']:
+                if self.lag in arr and e.offer(arr[self.lag],s)[0]<=cap+e.eps:
+                    # Sensitivity only. Charge the full cap on a qualifying arrival.
+                    z=list(arr[self.lag])
+                    alternative=e.offer(z,s)[0]+p['slip']>cap+e.eps
+                    if s=='up':z[3]=round(cap-p['slip'],6)
+                    else:z[2]=round(1-cap+p['slip'],6)
+                    frame=(t,b,f,{self.lag:tuple(z)})
+            if v.get('paycap') and self.lag in arr:
+                z=list(arr[self.lag])
+                if e.offer(z,s)[0]+p['slip']<=cap+e.eps:
+                    if s=='up':z[3]=round(cap-p['slip'],6)
+                    else:z[2]=round(1-cap+p['slip'],6)
+                    frame=(t,b,f,{self.lag:tuple(z)})
+            last=super().step(row,[frame]);tries+=1
+            if last=='budget':
+                self.events['notional_min' if cap*p['min_qty']+e.eps<self.amt else 'cash_cap']+=1
+            self.events[last]+=1
+            if last in ('positive','negative'):
+                tr=self.pref[-1]
+                assert tr['t']*U==t and t<tr['fill_us']<row[1]<=tr['release_us']
+                if len(self.pref)>1:assert self.pref[-2]['release_us']<t
+                assert self.cash>=-e.eps and tr['q']*cap+e.eps>=self.amt
+                assert tr['q']>=p['min_qty']
+                if not p['scale']:assert tr['q']==p['min_qty']
+                if 'ceiling' in v:assert tr['q']<=v['ceiling']
+                if tries>1 and 'recheck' in v:assert w>v['recheck']
+                tr.update(try_n=tries,spot=round(w,6),rate=self.r)
+                if v.get("paycap"):assert abs(tr['price']-cap)<e.eps
+                if v['cadence']=='normal' or (v['cadence']=='again' and tries==1):assert grid
+                if v.get('cooldown') and len(self.pref)>=2 and self.pref[-2]['gain']<0:assert t>=self.pref[-2]['release_us']+v['cooldown']*U
+                assert tr['debit']<=(tr['after']-tr['gain'])*p['fraction']+.00001
+                if tries>1:self.events['recovered']+=1
+                return last
+            if not v.get('retry'):return last
+            if last in ('price','depth'):wait=arr[self.lag][0]
+            elif last in ('thin','budget','pending'):wait=t
+            else:return last
+        return last
+
+    def totals(self,hours):
+        limit=self.at+hours*3600*U
+        done=[z for z in self.pref if z['release_us']<=limit]
+        open_=[z for z in self.pref if z['fill_us']<=limit<z['release_us']]
+        settled=done[-1]['after'] if done else self.p['cash']
+        debit=sum(z['debit'] for z in open_)
+        unresolved=bool(self.lock and self.lock['t']*U<=limit)
+        if unresolved:debit+=self.lock['cost']
+        assert len(open_)+unresolved<=1
+        return dict(n=len(done),balance=settled,free=round(settled-debit,6),pending=len(open_)+int(unresolved),
+                    wins=sum(z['gain']>0 for z in done),recovered=sum(z['try_n']>1 for z in done))
+
+    def summarize(self,prints,detail,hours):
+        n=self.p['n'];first=self.pref[:n];initial=self.p['cash']
+        for tr in self.pref:
+            a=tr['fill_us']
+            qty=sum(vol for r,x,px,vol in prints.get((tr['start'],tr['side']),[])
+                    if a<=x<=r<=a+self.p['witness']*U and px<=tr['cap']+e.eps)
+            tr['volume']=round(qty,4)
+            tr['supported']=qty+e.eps>=tr['q']
+        tenth=first[-1] if len(first)==n else None
+        s=dict(target=bool(tenth and tenth['release_us']<=self.at+48*3600*U and tenth['after']>initial),
+               first_hours=tenth['hours'] if tenth else None,first_cash=tenth['after'] if tenth else None,
+               first_wins=sum(z['gain']>0 for z in first),
+               first_supported=sum(z['supported'] for z in first),ex_best=self.report()['first_ex_best'] if tenth else None,
+               h48=self.totals(48),horizon=self.totals(hours),locked=bool(self.lock))
+        if detail:
+            s.update(start_us=self.at,h24=self.totals(24),trades=self.pref,counts=dict(Counter(self.tags)),
+                first48=dict(Counter(self.tags[:576])),events=dict(self.events),signals=dict(self.m),
+                initial=initial,unresolved=self.lock,after_last=round(self.cash,6))
+        return s
+
+def replay(root,source,p,stats):
+    import milli,race,timing
+    start=milli.epoch(p['days'][0])*U
+    prints={};audit=Counter();profiles=p['profiles']
+    loader=race.days if p['feed']=='race' else milli.days
+    pairs={}
+    for k,v in profiles.items():
+        for h in p['offsets']:
+            stamp=start+h*3600*U
+            pairs[k,h]=(Track(p,v,stamp),Track(p,v,stamp,True))
+    reasons={};codes={};obs=Counter()
+    for i,item in enumerate(loader(root,source,p,prints,stats)):
+        st,en,w,rec,book,spots,feeds=item
+        assert st==start+i*300*U and en-st==300*U
+        audit['markets']+=1
+        audit['book']+=int(bool(book))
+        audit['resolved']+=int(w in ('up','down') and bool(rec))
+        rule=milli.market_rules.get(st//U)
+        if rule:audit['reported_rate_'+str(rule[0])]+=1
+        audit['opening_exact']+=int(any(x==st and r<=en for r,x,val in feeds['grid']))
+        row,available=timing.views(item,p)
+        # Matched eligibility, independent of signal, trade or outcome.
+        before={fr[0] for fr in available['legacy']}
+        after={fr[0] for fr in available['direct']}
+        available['sameold']=[fr for fr in available['legacy'] if fr[0] in after]
+        available['samenew']=[fr for fr in available['direct'] if fr[0] in before]
+        for name,fr in available.items():obs[name]+=int(bool(fr))
+        for (k,h),pair in pairs.items():
+            if i<12*h or (h and i>=12*(h+48)):continue
+            view=available[profiles[k]['source']]
+            for tr in pair:
+                tr.tags.append(tr.market(row,view))
+    assert i==863
+    out={}
+    for (k,h),(live,halt) in pairs.items():
+        assert halt.pref==live.pref[:10]
+        assert len(live.tags)==(576 if h else 864)
+        described=k in p['trace'] and h==0
+        z=live.summarize(prints,True,48 if h else 72)
+        snap=halt.totals(48)
+        assert z['target']==(snap['n']==10 and snap['free']>10)
+        rec={x:z[x] for x in ('target','first_hours','first_cash','first_wins','first_supported','ex_best','h48','horizon')}
+        rec['stop48']=snap
+        rec['positive48']=snap['n']==10 and snap['free']>10
+        rec['robust']=bool(z['target'] and z['ex_best']>0)
+        rec['support10']=bool(z['target'] and z['first_supported']==10)
+        rec['unknown']=bool(live.lock)
+        rec['cash_cap']=live.events['cash_cap'];rec['notional_min']=live.events['notional_min']
+        if h==0:
+            rec['counts']=z['counts'];rec['first48']=z['first48']
+        if described:
+            for tag in live.tags:codes.setdefault(tag,chr(65+len(codes)))
+            rec['trace']=''.join(codes[tag] for tag in live.tags)
+            rec['trades']=z['trades'][:50]
+        elif k in p['trace']:
+            rec['first10']=[[tr['start'],tr['t'],tr['release_us'],tr['gain'],tr['after']] for tr in z['trades'][:10]]
+        out.setdefault(k,{})[str(h)]=rec
+    return dict(blocks=out,quality=stats,integrity=audit,observations=obs,codes=codes,matched_prefix=True,
+                synthetic_clock_and_future_invariance=timing.verify())
 def run(root,config,source):
-    assert os.environ['GITHUB_ACTIONS']=='true'
-    meta=source['spot']
-    assert meta['dataset']=='Fahri-5/updown-5m-polymarket-raw'
-    requested=config['base']['windows']['availability']
-    conn=duckdb.connect(':memory:',config={'threads':1,'memory_limit':'1GB'})
-    report={};best={};prev=None;length=0
-    q="""SELECT DISTINCT exchangeTimestampMs//1000 AS sec FROM read_parquet(?)
-         WHERE lower(source)='chainlink' and price>0 and receivedTimestampMs>0
-             and exchangeTimestampMs%1000=0 and exchangeTimestampMs>=? and exchangeTimestampMs<?
-         ORDER BY sec"""
-    for f in sorted(meta['files'],key=lambda x:x['path']):
-        day=f['path'][4:14]
-        assert f['path']=='btc/'+day+'.parquet' and day in requested
-        start=(datetime.date.fromisoformat(day)-datetime.date(1970,1,1)).days*86400
-        month=day[:7]
-        url='https://huggingface.co/datasets/'+meta['dataset']+'/resolve/'+meta['revision']+'/'+f['path']+'?download=true'
-        tmp=root/'one-day.parquet'
-        subprocess.run(['curl','--proto','=https','--proto-redir','=https','--max-filesize',str(f['size']),
-            '--retry','3','--retry-all-errors','--connect-timeout','20','--max-time','360','-fsSL',url,'-o',str(tmp)],
-            check=True,timeout=1460,capture_output=True)
-        assert tmp.stat().st_size==f['size']
-        with tmp.open('rb') as fp:assert hashlib.file_digest(fp,'sha256').hexdigest()==f['sha256']
-        seconds=[v[0] for v in conn.execute(q,[str(tmp),start*1000,(start+86400)*1000]).fetchall()]
-        daylong=n=0
-        for t in seconds:
-            length=(length+1 if t==prev else 1)
-            n=(n+1 if t==prev else 1)
-            prev=t+1
-            daylong=max(daylong,n)
-            if length>best.get(month,{}).get('seconds',0):best[month]=dict(seconds=length,end_exclusive=prev,start=prev-length)
-        longest=max(y-x-1 for x,y in zip([start-1]+seconds,seconds+[start+86400]))
-        report[day]=dict(seconds=len(seconds),missing=86400-len(seconds),max_gap=longest,longest_day_run=daylong)
-        tmp.unlink()
-    conn.close()
-    assert sorted(report)==sorted(requested)
-    return dict(availability=dict(checked=True,dates=report,longest=best,strategy_evaluated=False))
+    import hashlib,traceback
+    from pathlib import Path
+    assert hashlib.sha256(Path(e.__file__).read_bytes()).hexdigest()==config['sha']
+    result={}
+    for key,days in config['base']['windows'].items():
+        p={**config['base'],'days':days,'feed':config['base']['feeds'][key]}
+        stats={}
+        try:
+            src={k:source[k] for k in (p['feed'],'labels')}
+            result[key]=replay(root,src,p,stats)
+        except Exception as exc:
+            result[key]=dict(error=type(exc).__name__,diagnostic=str(exc).splitlines()[0][:180] if str(exc) and 'https' not in str(exc) else None,
+                quality=stats,locations=[(Path(t.filename).name,t.lineno) for t in traceback.extract_tb(exc.__traceback__)])
+    return result

@@ -7,6 +7,7 @@ from datetime import date, datetime, timezone
 import duckdb, hashlib, json, math, os, subprocess, tempfile, time
 from pathlib import Path
 U=1000000
+market_rules={}
 def epoch(day):
     return (date.fromisoformat(day)-date(1970,1,1)).days*86400
 
@@ -56,6 +57,8 @@ def official(begin,stats):
                 rec=0
                 try:rec=int(datetime.fromisoformat(str(m['closedTime']).replace('Z','+00:00')).timestamp()*U)
                 except Exception:pass
+                fees=m.get('feeSchedule') or {}
+                market_rules[st]=(fees.get('rate'),m.get('orderMinSize'),m.get('orderPriceMinTickSize'),fees.get('exponent'))
                 out[st]=[str(m['conditionId']).lower(),w,rec,float(op) if op else None,float(cl) if cl else None]
             except (TypeError,KeyError,ValueError,IndexError):stats['malformed_gamma']+=1
         time.sleep(.09)
@@ -128,7 +131,7 @@ def tick_records(db,files,market,stats):
         snapshots=resets[st]
         # Each search is strictly bounded by the corresponding exchange and receive clocks.
         slots=set()
-        for sec in range(245,286):
+        for sec in range(245,296):
             t=st*1000+sec*1000
             i=int(np.searchsorted(r,t,'right'))-1
             if i>=0:slots.add(i)
@@ -233,6 +236,13 @@ def prices(db,files,market,stats,carry):
         if t in native:
             stats['twap_overlap']+=1
             stats['twap_match']+=int(abs(rolling[t][1]-native[t][1])<=.010001)
+    # Form an as-of series by grid second without requiring an unrelated future packet.
+    from timing import averages
+    independent=averages(raw,begin,begin+86400)
+    stats['independent_clock_seconds']=len(independent)
+    stats['events_without_current_tick']=len(independent.keys()-rolling.keys())
+    for k,v in independent.items():
+        if k in rolling: assert v==rolling[k]
     # Advance the most recent native anchor using only messages received by the decision.
     # For a derived observation use every entering and departing value and wait for all.
     anchored=dict(native)
@@ -269,7 +279,7 @@ def prices(db,files,market,stats,carry):
     end=max(market)+300
     carry[:]=[{k:v for k,v in data.items() if k>=end-125} for data in (raw,native)]
     def lookup(seq,st):return slicer(seq,st)
-    return spots,dict(native=entries(native),rolling=entries(rolling),anchor=entries(anchored),anchor2=entries(anchored2),delayed=entries({t:(max(rx,(t+3)*U),price) for t,(rx,price) in rolling.items()})),lookup
+    return spots,dict(grid=entries(independent),native=entries(native),rolling=entries(rolling),anchor=entries(anchored),anchor2=entries(anchored2),delayed=entries({t:(max(rx,(t+3)*U),price) for t,(rx,price) in rolling.items()})),lookup
 
 def days(root,source,p,trades,reports):
     carry=[{},{}]
