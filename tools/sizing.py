@@ -60,6 +60,23 @@ def verify_room():
     assert liquid(v,.05,[{**neg,'after':1.5}],.93,.89)==.89
     return True
 
+def eligible(prev):
+    return len(prev)>=2 and prev[-1]['gain']>0 and sum(x['gain']<0 for x in prev)==1
+
+def limit(mode,k,used):
+    if mode in ('step','skip'):return 4500000
+    assert mode=='equal'
+    return (45000000-used+10-k)//(11-k)
+
+@lru_cache(maxsize=8192)
+def max_tick(r,lim):
+    low,high=0,99
+    while low<high:
+        mid=(low+high+1)//2
+        if debit(mid/100,r)<lim:low=mid
+        else:high=mid-1
+    return low/100
+
 def choose(v,r,cap,prev,t,origin,info=False,q=5):
     k=len(prev)+1
     used=sum(units(x['debit']) for x in prev)
@@ -77,6 +94,14 @@ def choose(v,r,cap,prev,t,origin,info=False,q=5):
         new=low/100
         assert new<cap and used+debit(new,r)<line and (cap<(low+1)/100 or line<=used+debit((low+1)/100,r))
     new=liquid(v,r,prev,cap,new)
+    mode=v.get('allocation')
+    if mode and eligible(prev):
+        lim=limit(mode,k,used)
+        if debit(new,r)>=lim:
+            if mode=='skip':return None
+            new=min(new,max_tick(r,lim))
+            if new<.20:return None
+        assert debit(new,r)<lim
     if info:
         if q==6:
             assert v.get('size_rule') and fits(v,r,new,prev,t,origin)

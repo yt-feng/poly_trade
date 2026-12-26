@@ -121,6 +121,9 @@ class Ledger(a.Ledger):
            rule=='cool' and early(self.v,prev,side,t,self.release) or rule=='pause' and pause(self.v['kind'],self.v['duration'],prev,t,self.release)):
             self.declined=True;self.skipped=True
             return None
+        if not k and self.v.get('carry') and self.pref and early(self.v,self.pref[-1:],side,t,self.release):
+            self.declined=True;self.skipped=True
+            return None
         if self.v.get('mix') and losses==1:
             import mixture
             z=mixture.measures(b,frames[0][2],side,cap,self.r,self.p['edge'])
