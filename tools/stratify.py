@@ -12,6 +12,8 @@ def active(v,prev,first):
     available=s.units(prev[-1]['after'])*3//5
     room=4500000*k+s.credit(v,prev,5)-sum(s.units(y['debit']) for y in prev)
     tests={'all':True,'low':available<room,'high':available>=room,'index':k<=6,'small':available<5000000}
+    confirm=v.get('prior_ack')
+    if confirm and (prev[-1]['rejects']>0)!=(confirm=='retried'):return None
     return 'equal' if tests[mode] else None
 
 def summary(values):

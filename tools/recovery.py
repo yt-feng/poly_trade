@@ -145,6 +145,8 @@ class Ledger(a.Ledger):
             if bookstate.exclude(mode,self.hist['pressure'][t]):
                 self.declined=True;self.skipped=True;self.denied.add(t)
                 return None
+        if hasattr(self,'quotes') and self.firstproposed is None and len(self.pref)<10 and t<self.at+48*3600*U:
+            self.firstproposed=[t//U,int(side=='up'),a.units(cap),int(e.cost(cap,5,self.r)<=self.cash*.6+e.eps)]
         return pick
     def assess(self,row,frame,pick,last):
         # Diagnostics only. Called after a hypothetical attempt, before retry. Never mutates order state.
@@ -172,7 +174,7 @@ class Ledger(a.Ledger):
         loss=sum(z['gain']<0 for z in self.pref)
         self.cash_miss=[n,loss,int(e.cost(cap,5,self.r)<=self.cash+e.eps),t//U,a.money(self.cash),a.money(e.cost(cap,5,self.r))]
     def replay(self,row,frames,obs,public):
-        self.pass_market=False;self.denied=set();self.seen_attempt=False;self.cash_miss=None;self.skipped=False
+        self.firstproposed=None;self.pass_market=False;self.denied=set();self.seen_attempt=False;self.cash_miss=None;self.skipped=False
         self.first_reject=None
         super().replay(row,frames,obs,public)
         explain(self,row)
@@ -196,8 +198,8 @@ class Ledger(a.Ledger):
             import retention
             m=frame[2][0] if tr['side']=='up' else 1-frame[2][0]
             tr['check']=retention.flags(tr['after']-tr['gain'],tr['side'],m,spot,tr['cap'],self.r,self.hist['past'][t])
-            if self.pass_market:return None
-        if self.v.get('screen_name'):assert retention.allow(self.v['screen_name'],tr['check'])
+            assert not self.pass_market
+            if self.v.get('screen_name'):assert retention.allow(self.v['screen_name'],tr['check'])
         vol=e.offer(b,tr['side'])[1]
         import mixture
         tr['mix']=mixture.measures(b,frame[2],tr['side'],tr['cap'],self.r,self.p['edge'])
