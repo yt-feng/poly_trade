@@ -46,16 +46,20 @@ def run(stage):
         panels[tag]=d
     import periods
     result=periods.execute(panels,p)
+    for unused in ('stages','byday','changed'):result.pop(unused,None)
     fields=sorted({k for tag in result['blocks'].values() for profile in tag.values() for row in profile.values() for k in row})
+    frequent=set('n ok f hr l1 l2 c20 net2 both n48 cash balance open end'.split())
+    fields.sort(key=lambda k:k not in frequent)
     for tag in result['blocks'].values():
         for profile in tag.values():
             for key,row in profile.items():
                 assert False not in [type(n)==str for n in row]
                 profile[key]=[row.get(k,'') for k in fields]
                 assert {k:n for k,n in zip(fields,profile[key]) if n!=''}==row
+                while profile[key] and profile[key][-1]=='':profile[key].pop()
     result['columns']=fields
     doc=dict(checks=pre,version=1,source=cfg['source'],run=os.environ['GITHUB_RUN_ID'],commit=cfg['commit'],config=digest,
-      result={'replacement':result},live_orders_enabled=False,actual_fills=0,verified_canary_fills=0)
+      result={'frontier':result},live_orders_enabled=False,actual_fills=0,verified_canary_fills=0)
     out=Path('sealed-delivery')
     out.mkdir(mode=0o700)
     vault.write_new(out/'part-0000.vault',vault.seal(vault.canonical(doc),recipient,rid))

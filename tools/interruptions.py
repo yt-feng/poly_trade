@@ -1,11 +1,12 @@
 """Offline paired entry interruptions and resumption. No exchange interface."""
 from collections import Counter,defaultdict
-import replacement,engine as e,arrival as a,retention, influence as d
+import exposure,targets,engine as e,arrival as a,retention, influence as d
 U=e.U
 H=d.H
 STEP=300*U
 units=a.units
-modes=('one','time','time_book','time_spot','time_both','next','next_book','next_spot','next_both')
+suffixes=['']+['_'+k for k in exposure.K]
+modes=tuple(['one']+[m+k for m in ('time','next') for k in suffixes])
 class Study:
     def __init__(self,p,ac,vv,prior,begin):
         self.p=p;self.vv=vv;self.prior=prior;self.focus={k:z for k,z in ac.items() if k[0] in p['omit']}
@@ -22,12 +23,12 @@ class Study:
         return y
     def burst(self,x,kind,end):
         r=x['arms']
-        for suf in ('','_book','_spot','_both'):
+        for suf in suffixes:
             label=kind+suf
-            if suf and x['state'][0]*.60<5:
-                r[label]=r[kind];continue
             y=r[label]=self.start(x,end)
-            if suf:y.v['filter_event']=suf[1:]
+            if suf:
+                y.v.update(targets.rules(suf[1:]))
+                self.prior(y)
     def after(self,st):
         self.active=[y for y in self.active if st<y.at+H and len(y.pref)<10 and not y.lock]
         for k,state in self.before.items():
@@ -51,7 +52,7 @@ class Study:
             assert z.pref[n]['start']==st and st>x['st']
             x['second']=st
             if st==x['st']+STEP:
-                for suffix in ('','_book','_spot','_both'):x['arms']['next'+suffix]=x['arms']['time'+suffix]
+                for suffix in suffixes:x['arms']['next'+suffix]=x['arms']['time'+suffix]
             else:self.burst(x,'next',st+STEP)
         self.watch=left
 def end(z):
@@ -92,7 +93,7 @@ def pair(y,z,u,w,n):
 def examine(ac,table,p,s,rows):
     results={}
     for g in p['omit']:
-        audit=replacement.Audit()
+        audit=exposure.Audit()
         scores={m:Counter() for m in modes};paths={m:[] for m in modes};moves=defaultdict(Counter)
         each={m:{} for m in modes};traces=[];clocks={};details={};buckets=defaultdict(Counter)
         for o in p['offsets']:
@@ -122,7 +123,7 @@ def examine(ac,table,p,s,rows):
                                 buckets[m+'_'+key].update(a2)
                         status[m][0]&=a1[0];status[m][1]+=a2['lost'];status[m][2]+=a2['new']
                     if 'second' in x:scores['next']['second_gap_s']+=(x['second']-x['st'])//U
-                    for m in [*modes[2:5],*modes[6:]]:
+                    for m in (k for k in modes if '_' in k):
                         l=m.split('_')[0];change=pair(r[l],r[m],u[l],u[m],i)
                         moves[m].update(change)
                         if change['altered']:
@@ -178,15 +179,15 @@ def aggregate(rows,p):
                 for mode,checks in p['control_totals'][g].items():
                     for key,value in checks.items():assert record['scores'][mode][key]==value
                 if g=='base':
-                    a=totals['next_failed'];b=totals['next_all']
-                    assert b['n']==7288 and a['n']==635 and a['ten']==360 and a['missing']==275
-                    assert sum(len(rows[t][g]['audit']['cases']) for t in keys)==635
+                    for k,v in p['checks_prior'].items():assert totals['next'][k]==v
             record['audit']=dict(totals)
+            if g=='base':record['effects']=exposure.totals(rows,keys)
             summary[g]=record
         out[label]=summary
     for tab in rows.values():
         for arm in tab.values():
             arm.pop('details');arm.pop('buckets')
+            arm.pop('clocks')
             for m in list(arm['paths']):
                 if m not in ('one','time','next'):del arm['paths'][m]
     return out

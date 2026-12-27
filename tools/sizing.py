@@ -23,6 +23,7 @@ def credit(v,prev,q):
     assert v['size_rule']=='single'
     return M*max(0,bonus-1)
 def fits(v,r,cap,prev,t,origin):
+    if v.get('target') and units(e.cost(cap,6,r))>=v['target'][1]:return False
     used=sum(units(x['debit']) for x in prev)
     if v.get('allocation')=='equal' and eligible(prev):
         expected=used+units(e.cost(cap,6,r))+(9-len(prev))*debit(cap,r)
@@ -105,6 +106,10 @@ def choose(v,r,cap,prev,t,origin,info=False,q=5):
             new=min(new,max_tick(r,lim))
             if new<.20:return None
         assert debit(new,r)<lim
+    if v.get('target'):
+        import targets
+        new=targets.allowed(v,r,new)
+        if new is None:return None
     if info:
         if q==6:
             assert v.get('size_rule') and fits(v,r,new,prev,t,origin)

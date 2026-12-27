@@ -2,7 +2,7 @@
 from collections import Counter,defaultdict
 from statistics import mean,median
 import os,multiprocessing,hashlib,stratify,retention,matched,handoff,interruptions as influence
-import replacement, engine as e, recovery as rec, arrival as a, sizing as s, horizon as h
+import targets, replacement, engine as e, recovery as rec, arrival as a, sizing as s, horizon as h
 U=e.U
 money=a.money
 def guard():
@@ -33,6 +33,7 @@ def prior(z):
     z.v['screen_name']=z.screen
     z.policy=stratify.active(z.v,prev,len(z.pref)<10)
     z.v['allocation']=z.policy
+    targets.bind(z)
     z.cross=bool(z.v.get('carry') and z.pref and not k and z.pref[-1]['gain']<0)
     z.digest=tuple((t['t'],t['price'],t['q'],t['gain']) for t in z.pref)
 def path(z,off):
@@ -126,6 +127,8 @@ def one(tag):
         z.key=(z.at,z.v['scale'],z.v.get('charge_pad'),z.v.get('mode'),z.v.get('ack_time'),z.v.get('clip'))
         assert not z.v.get('hold') and not z.v.get('snapshot_gate')
     study=influence.Study(p,ac,vv,prior,begin)
+    for k,z in ac.items():
+        z.market_end={} if k[0]=='base' else None
     probe=e.Ledger(p,'primary',begin)
     skipped=0;reused=0
     for i,(st,en,w,r,src) in enumerate(rows):
@@ -148,13 +151,15 @@ def one(tag):
             for z in current:
                 if phase and z.release>=seq[-1][0]:continue
                 if z.lock:continue
+                if z.v.get('target') and z.v['target'][1]<=s.debit(.20,p['fee']):continue
                 ll=lags[z.v['clock']]
                 # Cache only current-slot transitions at identical timestamps and identical executed histories.
                 first=phase and len(z.pref)==z.first_n
-                k=(z.key,ll,z.policy,z.screen,z.cross,z.digest,z.cash,z.release,z.v.get('restore_twice'),z.v.get('room'),z.v.get('filter_event'))
+                k=(z.key,ll,z.policy,z.screen,z.cross,z.digest,z.cash,z.release,z.v.get('restore_twice'),z.v.get('room'),z.v.get('filter_event'),z.v.get('target'))
                 if k in cache:
                     reused+=1
-                    z.cash,z.release,z.lock,tr,attempt,quote,obs0=cache[k]
+                    z.cash,z.release,z.lock,tr,attempt,quote,obs0,last=cache[k]
+                    if not phase and z.market_end is not None:z.market_end[st]=last
                     if first:
                         z.quote_obs+=obs0[0];z.money_obs+=obs0[1];z.block_obs+=obs0[2]
                     if quote:z.quotes.setdefault(len(z.pref),quote)
@@ -174,11 +179,13 @@ def one(tag):
                 if len(z.pref)>n:prior(z)
                 if st in z.attempts:z.attempts[st][1]=z.tags[-1]
                 if z.firstproposed:z.quotes.setdefault(n,z.firstproposed)
-                cache[k]=(z.cash,z.release,z.lock,z.pref[-1] if len(z.pref)>n else None,z.attempts.get(st),z.firstproposed,z.resume_obs)
+                cache[k]=(z.cash,z.release,z.lock,z.pref[-1] if len(z.pref)>n else None,z.attempts.get(st),z.firstproposed,z.resume_obs,z.tags[-1])
+                if not phase and z.market_end is not None:z.market_end[st]=z.tags[-1]
         study.post(st)
     table={};logs={};out=defaultdict(Counter);unique=defaultdict(set);cmp=defaultdict(Counter)
     examples=[]
     for (g,j,o),z in ac.items():
+        targets.validate(z)
         table.setdefault(g,{})[str(j)+'_'+str(o)]=path(z,o)
         if z.v.get('filter_event'):
             replacement.gated(z.pref,0,z.v['filter_event'])
@@ -195,6 +202,8 @@ def one(tag):
                     assert [x[t] for t in ['f','n','l1','l2']]==[y[t] for t in ['f','n','l1','l2']]
                 compare(ac[l,j,o],ac[r,j,o],x,y,cmp[k],False)
     detail=influence.examine(ac,table,p,study,rows)
+    follow=targets.continuation(table,p)
+    for g in p['omit']:detail[g]['follow']={k:v for k,v in follow.items() if k.startswith(g)}
     for key,q in out.items():
         q['mkts']=len(unique[key]);q['bad']=len(unique[key+'_bad'])
     return tag,table,logs,dict(out),dict(cmp),[skipped,reused,detail]
@@ -226,7 +235,7 @@ def stats(rows,offsets):
     return out
 
 def execute(panels,p):
-    assert os.environ['GITHUB_ACTIONS']=='true' and guard() and replacement.sanity()
+    assert os.environ['GITHUB_ACTIONS']=='true' and guard() and replacement.sanity() and targets.verify()
     global _data
     _data=(panels,p)
     tags=sorted(panels,key=lambda t:panels[t]['rows'][0][0])
@@ -241,6 +250,7 @@ def execute(panels,p):
             for key,q in cnt.items():comp[key].update(q)
     analysis=influence.aggregate({t:item.pop() for t,item in audit.items()},p)
     del _data
+    targets.roll(analysis,p)
     slots={**{t:[t] for t in tags},'all':tags,'recent':tags[7:],'exclude':[t for t in tags if t!='dec10'],**{'omit_'+t:[v for v in tags if v!=t] for t in tags}}
     strata={}
     for f,indices in [('raw',range(6)),('pad',range(6,12)),('full',range(12,18))]+[('clock'+str(j+1),range(j,18,6)) for j in range(6)]:
