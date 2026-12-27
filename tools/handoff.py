@@ -4,7 +4,7 @@ import engine as e,arrival as a,recovery as rec,sizing as s,retention,matched
 U=e.U
 def prepare(z,prior):
     z.stats_on=False;z.attempts={};z.quotes={};prior(z)
-    z.key=(z.at,z.v['scale'],z.v.get('charge_pad'),z.v.get('mode'),z.v.get('ack_time'))
+    z.key=(z.at,z.v['scale'],z.v.get('charge_pad'),z.v.get('mode'),z.v.get('ack_time'),z.v.get('clip'))
 def copy_state(p,funds,timing,prior):
     y=rec.Ledger(p,dict(timing.v),funds.at)
     assert not funds.lock and funds.release==timing.release

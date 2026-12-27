@@ -1,7 +1,7 @@
 """Offline account-level validation. Sealed aggregate and path diagnostics."""
 from collections import Counter,defaultdict
 from statistics import mean,median
-import os,multiprocessing,hashlib,stratify,retention,matched,handoff
+import os,multiprocessing,hashlib,stratify,retention,matched,handoff,influence
 import engine as e, recovery as rec, arrival as a, sizing as s, horizon as h
 U=e.U
 money=a.money
@@ -119,9 +119,9 @@ def one(tag):
     slots={i:[z for (g,j,o),z in ac.items() if o<=i and (not o or i<o+48)] for i in range(72)}
     for z in ac.values():
         handoff.prepare(z,prior)
-        z.key=(z.at,z.v['scale'],z.v.get('charge_pad'),z.v.get('mode'),z.v.get('ack_time'))
+        z.key=(z.at,z.v['scale'],z.v.get('charge_pad'),z.v.get('mode'),z.v.get('ack_time'),z.v.get('clip'))
         assert not z.v.get('hold') and not z.v.get('snapshot_gate')
-    forks=handoff.Forks(p,ac,prior)
+    study=influence.Study(p,ac,vv,prior,begin)
     probe=e.Ledger(p,'primary',begin)
     skipped=0;reused=0
     for i,(st,en,w,r,src) in enumerate(rows):
@@ -137,27 +137,30 @@ def one(tag):
         lag=1+hashlib.sha256(str(st//U).encode('ascii')).digest()[0]%2
         lags=[None,1,2,1+((st//(300*U)+3)%2),1+((st//(300*U)+4)%2),lag,3-lag]
         cache={}
-        for z in slots[i//12]+forks.active(st):
-            if z.lock:continue
-            ll=lags[z.v['clock']]
-            # Cache only current-slot transitions at identical timestamps and identical executed histories.
-            k=(z.key,ll,z.policy,z.screen,z.cross,z.digest,z.cash,z.release)
-            if k in cache:
-                reused+=1
-                z.cash,z.release,z.lock,tr,attempt,quote=cache[k]
-                if quote:z.quotes.setdefault(len(z.pref),quote)
-                if attempt:z.attempts[st]=attempt
-                if tr is not None:
-                    z.pref.append(tr);z.pnl.append(tr['gain']);prior(z)
-                continue
-            n=len(z.pref)
-            z.replay((st,en,w,r),seq,obs,public)
-            assert z.lag==ll
-            if len(z.pref)>n:prior(z)
-            if st in z.attempts:z.attempts[st][1]=z.tags[-1]
-            if z.firstproposed:z.quotes.setdefault(n,z.firstproposed)
-            cache[k]=(z.cash,z.release,z.lock,z.pref[-1] if len(z.pref)>n else None,z.attempts.get(st),z.firstproposed)
-        forks.advance(st)
+        study.pre(st)
+        for phase in (0,1):
+            current=slots[i//12] if phase==0 else study.after(st)
+            for z in current:
+                if phase and z.release>=seq[-1][0]:continue
+                if z.lock:continue
+                ll=lags[z.v['clock']]
+                # Cache only current-slot transitions at identical timestamps and identical executed histories.
+                k=(z.key,ll,z.policy,z.screen,z.cross,z.digest,z.cash,z.release)
+                if k in cache:
+                    reused+=1
+                    z.cash,z.release,z.lock,tr,attempt,quote=cache[k]
+                    if quote:z.quotes.setdefault(len(z.pref),quote)
+                    if attempt:z.attempts[st]=attempt
+                    if tr is not None:
+                        z.pref.append(tr);z.pnl.append(tr['gain']);prior(z)
+                    continue
+                n=len(z.pref)
+                z.replay((st,en,w,r),seq,obs,public)
+                assert z.lag==ll
+                if len(z.pref)>n:prior(z)
+                if st in z.attempts:z.attempts[st][1]=z.tags[-1]
+                if z.firstproposed:z.quotes.setdefault(n,z.firstproposed)
+                cache[k]=(z.cash,z.release,z.lock,z.pref[-1] if len(z.pref)>n else None,z.attempts.get(st),z.firstproposed)
     table={};logs={};out=defaultdict(Counter);unique=defaultdict(set);cmp=defaultdict(Counter)
     examples=[]
     for (g,j,o),z in ac.items():
@@ -174,7 +177,7 @@ def one(tag):
                 if p['groups'][r].get('subsequent'):
                     assert [x[t] for t in ['f','n','l1','l2']]==[y[t] for t in ['f','n','l1','l2']]
                 compare(ac[l,j,o],ac[r,j,o],x,y,cmp[k],False)
-    detail=handoff.examine(ac,table,p,forks)
+    detail=influence.examine(ac,table,p,study,rows)
     for key,q in out.items():
         q['mkts']=len(unique[key]);q['bad']=len(unique[key+'_bad'])
     return tag,table,logs,dict(out),dict(cmp),[skipped,reused,detail]
@@ -219,7 +222,7 @@ def execute(panels,p):
             d[t]=table;logs[t]=tx;audit[t]=info;daystage[t]=st
             for key,q in st.items():stage_sums[key].update(q)
             for key,q in cnt.items():comp[key].update(q)
-    analysis=handoff.aggregate({t:item.pop() for t,item in audit.items()},p)
+    analysis=influence.aggregate({t:item.pop() for t,item in audit.items()},p)
     del _data
     slots={**{t:[t] for t in tags},'all':tags,'recent':tags[7:],'exclude':[t for t in tags if t!='dec10'],**{'omit_'+t:[v for v in tags if v!=t] for t in tags}}
     strata={}
