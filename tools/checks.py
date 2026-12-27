@@ -161,6 +161,10 @@ class Track(e.Ledger):
                     if s=='up':z[3]=round(adjusted-p['slip'],6)
                     else:z[2]=round(1-adjusted+p['slip'],6)
                     frame=(t,b,f,{self.lag:tuple(z)})
+            if hasattr(self,'resume_obs') and t>self.release:
+                self.resume_obs[0]=1
+                self.resume_obs[1]|=int(e.cost(cap,5,self.r)>self.cash*.6+e.eps)
+                self.resume_obs[2]|=int(e.cost(cap,5,self.r)>self.cash+e.eps)
             last=super().step(row,[frame]);tries+=1
             if last in ('positive','negative') and 'charge_pad' in v:
                 tr=self.pref[-1]

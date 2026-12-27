@@ -108,6 +108,9 @@ class Ledger(a.Ledger):
         if not pick:return None
         t,side,score,cap,vol,arr=pick
         if t<=self.release:return pick
+        if self.v.get('restore_twice') and self.hist['confirmed'].get(t-U)!=side:
+            self.declined=True;self.skipped=True
+            return None
         from waiting import pause
         rule=self.v.get('rule')
         if not rule:return pick

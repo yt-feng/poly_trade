@@ -1,7 +1,7 @@
 """Offline account-level validation. Sealed aggregate and path diagnostics."""
 from collections import Counter,defaultdict
 from statistics import mean,median
-import os,multiprocessing,hashlib,stratify,retention,matched,handoff,influence
+import os,multiprocessing,hashlib,stratify,retention,matched,handoff,interruptions as influence
 import engine as e, recovery as rec, arrival as a, sizing as s, horizon as h
 U=e.U
 money=a.money
@@ -22,6 +22,9 @@ def run_variant(p,g,j):
     src=z.pop('source_variant','clip')
     return dict(p['runs'][p['sets'][src+'18'][j]],regime=True,**z)
 def prior(z):
+    if hasattr(z,'first_n') and len(z.pref)>z.first_n:
+        z.v.pop('room',None)
+        z.v.pop('restore_twice',None)
     k=len(z.pref)%10
     prev=z.pref[-k:] if k else []
     z.screen=z.v.get('screen') if len(z.pref)>=z.v.get('begin',10) else None
@@ -133,6 +136,7 @@ def one(tag):
         if not seq:skipped+=1;continue
         obs=h.annotations(frames,en,p)
         obs[2]['past']=retention.history(frames)
+        obs[2]['confirmed']={fr[0]:('up' if fr[2][0]>=.5 else 'down') for fr in seq}
         public={t:pr for t,b,v,arr,pr in src}
         lag=1+hashlib.sha256(str(st//U).encode('ascii')).digest()[0]%2
         lags=[None,1,2,1+((st//(300*U)+3)%2),1+((st//(300*U)+4)%2),lag,3-lag]
@@ -145,22 +149,32 @@ def one(tag):
                 if z.lock:continue
                 ll=lags[z.v['clock']]
                 # Cache only current-slot transitions at identical timestamps and identical executed histories.
-                k=(z.key,ll,z.policy,z.screen,z.cross,z.digest,z.cash,z.release)
+                first=phase and len(z.pref)==z.first_n
+                k=(z.key,ll,z.policy,z.screen,z.cross,z.digest,z.cash,z.release,z.v.get('restore_twice'),z.v.get('room'))
                 if k in cache:
                     reused+=1
-                    z.cash,z.release,z.lock,tr,attempt,quote=cache[k]
+                    z.cash,z.release,z.lock,tr,attempt,quote,obs0=cache[k]
+                    if first:
+                        z.quote_obs+=obs0[0];z.money_obs+=obs0[1];z.block_obs+=obs0[2]
                     if quote:z.quotes.setdefault(len(z.pref),quote)
                     if attempt:z.attempts[st]=attempt
                     if tr is not None:
                         z.pref.append(tr);z.pnl.append(tr['gain']);prior(z)
                     continue
                 n=len(z.pref)
+                z.resume_obs=[0,0,0]
                 z.replay((st,en,w,r),seq,obs,public)
+                if first:
+                    z.quote_obs+=z.resume_obs[0];z.money_obs+=z.resume_obs[1];z.block_obs+=z.resume_obs[2]
+                if len(z.pref)>n:
+                    tr=z.pref[-1]
+                    tr['prior_same']=obs[2]['confirmed'].get((tr['t']-1)*U)==tr['side']
                 assert z.lag==ll
                 if len(z.pref)>n:prior(z)
                 if st in z.attempts:z.attempts[st][1]=z.tags[-1]
                 if z.firstproposed:z.quotes.setdefault(n,z.firstproposed)
-                cache[k]=(z.cash,z.release,z.lock,z.pref[-1] if len(z.pref)>n else None,z.attempts.get(st),z.firstproposed)
+                cache[k]=(z.cash,z.release,z.lock,z.pref[-1] if len(z.pref)>n else None,z.attempts.get(st),z.firstproposed,z.resume_obs)
+        study.post(st)
     table={};logs={};out=defaultdict(Counter);unique=defaultdict(set);cmp=defaultdict(Counter)
     examples=[]
     for (g,j,o),z in ac.items():
