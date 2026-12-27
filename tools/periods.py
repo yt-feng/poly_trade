@@ -2,7 +2,7 @@
 from collections import Counter,defaultdict
 from statistics import mean,median
 import os,multiprocessing,hashlib,stratify,retention,matched,handoff,interruptions as influence
-import engine as e, recovery as rec, arrival as a, sizing as s, horizon as h
+import replacement, engine as e, recovery as rec, arrival as a, sizing as s, horizon as h
 U=e.U
 money=a.money
 def guard():
@@ -25,6 +25,7 @@ def prior(z):
     if hasattr(z,'first_n') and len(z.pref)>z.first_n:
         z.v.pop('room',None)
         z.v.pop('restore_twice',None)
+        z.v.pop('filter_event',None)
     k=len(z.pref)%10
     prev=z.pref[-k:] if k else []
     z.screen=z.v.get('screen') if len(z.pref)>=z.v.get('begin',10) else None
@@ -150,7 +151,7 @@ def one(tag):
                 ll=lags[z.v['clock']]
                 # Cache only current-slot transitions at identical timestamps and identical executed histories.
                 first=phase and len(z.pref)==z.first_n
-                k=(z.key,ll,z.policy,z.screen,z.cross,z.digest,z.cash,z.release,z.v.get('restore_twice'),z.v.get('room'))
+                k=(z.key,ll,z.policy,z.screen,z.cross,z.digest,z.cash,z.release,z.v.get('restore_twice'),z.v.get('room'),z.v.get('filter_event'))
                 if k in cache:
                     reused+=1
                     z.cash,z.release,z.lock,tr,attempt,quote,obs0=cache[k]
@@ -179,6 +180,8 @@ def one(tag):
     examples=[]
     for (g,j,o),z in ac.items():
         table.setdefault(g,{})[str(j)+'_'+str(o)]=path(z,o)
+        if z.v.get('filter_event'):
+            replacement.gated(z.pref,0,z.v['filter_event'])
         if g=='base':stage(a.settled(z,48)[:10],out,unique)
         if not o and j in (0,1) and g in p['logs']:
             logs.setdefault(g,{})[str(j)]=[aslog(t) for t in a.settled(z,72)]
@@ -223,7 +226,7 @@ def stats(rows,offsets):
     return out
 
 def execute(panels,p):
-    assert os.environ['GITHUB_ACTIONS']=='true' and guard()
+    assert os.environ['GITHUB_ACTIONS']=='true' and guard() and replacement.sanity()
     global _data
     _data=(panels,p)
     tags=sorted(panels,key=lambda t:panels[t]['rows'][0][0])
@@ -260,5 +263,10 @@ def execute(panels,p):
             pairs[k][name]=dict(added=changes(lambda b,c:c['ok'] and not b['ok']),lost=changes(lambda b,c:b['ok'] and not c['ok']),up=up,down=down,
                 faster=changes(lambda b,c:b['n']==c['n']==10 and b['hr']>c['hr']),slower=changes(lambda b,c:b['n']==c['n']==10 and b['hr']<c['hr']),
                 restore=changes(lambda b,c:b['cash']<=10<c['cash']),reduce=changes(lambda b,c:c['cash']<=10<b['cash']))
+    for tab in d.values():
+        for g,acc in tab.items():
+            if g not in p['omit']:
+                for ix,q in acc.items():
+                    acc[ix]={z:q[z] for z in 'n ok f hr l1 l2 c20 net2 both n48 cash balance open end'.split()}
     return dict(analysis=analysis,blocks=d,strata=strata,logs=logs,summary=result,contrasts=pairs,stages=dict(stage_sums),byday=daystage,changed=dict(comp),audit=audit,matched_prefix=True,tags=tags)
 

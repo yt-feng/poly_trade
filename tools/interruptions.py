@@ -1,11 +1,11 @@
 """Offline paired entry interruptions and resumption. No exchange interface."""
 from collections import Counter,defaultdict
-import engine as e,arrival as a,retention, influence as d
+import replacement,engine as e,arrival as a,retention, influence as d
 U=e.U
 H=d.H
 STEP=300*U
 units=a.units
-modes=('one','time','time_c','time_r','time_cr','next','next_c','next_r','next_cr')
+modes=('one','time','time_book','time_spot','time_both','next','next_book','next_spot','next_both')
 class Study:
     def __init__(self,p,ac,vv,prior,begin):
         self.p=p;self.vv=vv;self.prior=prior;self.focus={k:z for k,z in ac.items() if k[0] in p['omit']}
@@ -22,14 +22,12 @@ class Study:
         return y
     def burst(self,x,kind,end):
         r=x['arms']
-        c=x['state'][0]*.60<5 and any(t['gain']<0 for t in self.focus[x['key']].pref[:x['state'][2]])
-        for suf in ('','_c','_r','_cr'):
+        for suf in ('','_book','_spot','_both'):
             label=kind+suf
-            if 'c' in suf and not c:
-                r[label]=r[kind+('_r' if 'r' in suf else '')];continue
+            if suf and x['state'][0]*.60<5:
+                r[label]=r[kind];continue
             y=r[label]=self.start(x,end)
-            if 'c' in suf:y.v['room']='any'
-            if 'r' in suf:y.v['restore_twice']=True
+            if suf:y.v['filter_event']=suf[1:]
     def after(self,st):
         self.active=[y for y in self.active if st<y.at+H and len(y.pref)<10 and not y.lock]
         for k,state in self.before.items():
@@ -53,7 +51,7 @@ class Study:
             assert z.pref[n]['start']==st and st>x['st']
             x['second']=st
             if st==x['st']+STEP:
-                for suffix in ('','_c','_r','_cr'):x['arms']['next'+suffix]=x['arms']['time'+suffix]
+                for suffix in ('','_book','_spot','_both'):x['arms']['next'+suffix]=x['arms']['time'+suffix]
             else:self.burst(x,'next',st+STEP)
         self.watch=left
 def end(z):
@@ -94,6 +92,7 @@ def pair(y,z,u,w,n):
 def examine(ac,table,p,s,rows):
     results={}
     for g in p['omit']:
+        audit=replacement.Audit()
         scores={m:Counter() for m in modes};paths={m:[] for m in modes};moves=defaultdict(Counter)
         each={m:{} for m in modes};traces=[];clocks={};details={};buckets=defaultdict(Counter)
         for o in p['offsets']:
@@ -111,12 +110,11 @@ def examine(ac,table,p,s,rows):
                         for m in modes[5:]:r[m]=r['one']
                     u={m:end(y) for m,y in r.items()}
                     assert set(u)==set(modes)
+                    audit.record(g,j,o,i,x,r,z,v,u)
                     for m in modes:
                         y=r[m];a1=u[m]
                         if m.startswith('next') and 'second' in x:assert y.restart>x['second']
                         if m.startswith('time'):assert y.restart==x['st']+2*STEP
-                        if m.endswith('_r') or m.endswith('_cr'):
-                            assert len(y.pref)==i or y.pref[i].get('prior_same')
                         a2=describe(x,y,z,v,a1)
                         scores[m].update(a2)
                         if m in ('time','next'):
@@ -131,8 +129,6 @@ def examine(ac,table,p,s,rows):
                             key=x['st']//U
                             d1=details.setdefault(m,{}).setdefault(key,[0,0,0])
                             d1[0]+=1;d1[1]+=change['new'];d1[2]+=change['lost']
-                    if o==0 and j in (0,1):
-                        traces.append([j,i+1,x['st']//U,z.pref[i]['fill_us']//U,units(x['state'][0]),v[0],v[3],v[2],round(v[4]/U,2),*[fmt(x,r[m],u[m]) for m in modes]])
                 for m in modes:
                     passed,lost,added=status[m];each[m][j,o]=passed
                     paths[m].append([j,o,len(trials),passed,lost,added])
@@ -150,7 +146,7 @@ def examine(ac,table,p,s,rows):
             for k,pas in each[l].items():c.update(gain=int(each[m][k]>pas),drop=int(each[m][k]<pas))
             b.update(c)
             assert b['net']==scores[m]['ok']-scores[l]['ok'] and b['gain']-b['drop']==scores[m]['stable']-scores[l]['stable']
-        results[g]=dict(scores=scores,moves=dict(moves),paths=paths,traces=traces,clocks=clocks,buckets=dict(buckets),details=details)
+        results[g]=dict(scores=scores,moves=dict(moves),paths=paths,audit=audit.result(),clocks=clocks,buckets=dict(buckets),details=details)
     return results
 def aggregate(rows,p):
     out=dict(rows=rows)
@@ -175,6 +171,22 @@ def aggregate(rows,p):
             if label=='all':
                 u=record['scores']['one']
                 for k,x in p['anchors'][g].items():assert u[k]==x
+            totals=defaultdict(Counter)
+            for t in keys:
+                for k,w in rows[t][g]['audit']['counts'].items():totals[k].update(w)
+            if label=='all':
+                for mode,checks in p['control_totals'][g].items():
+                    for key,value in checks.items():assert record['scores'][mode][key]==value
+                if g=='base':
+                    a=totals['next_failed'];b=totals['next_all']
+                    assert b['n']==7288 and a['n']==635 and a['ten']==360 and a['missing']==275
+                    assert sum(len(rows[t][g]['audit']['cases']) for t in keys)==635
+            record['audit']=dict(totals)
             summary[g]=record
         out[label]=summary
+    for tab in rows.values():
+        for arm in tab.values():
+            arm.pop('details');arm.pop('buckets')
+            for m in list(arm['paths']):
+                if m not in ('one','time','next'):del arm['paths'][m]
     return out

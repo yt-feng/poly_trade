@@ -128,6 +128,12 @@ class Ledger(a.Ledger):
             self.declined=True;self.skipped=True
             return None
         if self.pass_market:return None
+        if self.v.get('filter_event') and len(self.pref)<10 and self.cash*.6>=5:
+            import replacement
+            visible=replacement.flags(self.hist['pressure'][t],spot,cap,self.r)
+            if replacement.decline(self.v['filter_event'],visible):
+                self.declined=True;self.skipped=True
+                return None
         if self.v.get('screen_name'):
             import retention
             f=retention.flags(self.cash,side,score,spot,cap,self.r,self.hist['past'][t])
